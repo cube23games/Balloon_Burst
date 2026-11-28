@@ -1,0 +1,50 @@
+import '../game/balloon_spawner.dart';
+import '../game/game_state.dart';
+import '../tj_engine/engine/tj_engine.dart';
+import 'debug_controller.dart';
+import 'qa_benchmark_engine_factory.dart';
+import 'qa_benchmark_flags.dart';
+
+/// Owns fresh benchmark objects, never borrowed from the player session.
+///
+/// Not yet connected to gameplay. Global debug logging and audio services
+/// require separate isolation before this session can be mounted.
+class QaBenchmarkSession {
+  final TJEngine engine;
+  final GameState gameState;
+  final BalloonSpawner spawner;
+  final DebugController debug;
+
+  bool _disposed = false;
+  bool get isDisposed => _disposed;
+
+  QaBenchmarkSession._()
+      : engine = QaBenchmarkEngineFactory.create(),
+        gameState = GameState(),
+        spawner = BalloonSpawner(),
+        debug = DebugController();
+
+  /// Rejects creation unless the dedicated build flag is enabled.
+  /// The factory has no player-state or Skyward progression inputs.
+  static Future<QaBenchmarkSession> create() async {
+    if (!QaBenchmarkFlags.enabled) {
+      throw StateError('QA benchmark is disabled in this build');
+    }
+    final session = QaBenchmarkSession._();
+    try {
+      await session.engine.loadAll();
+      return session;
+    } catch (_) {
+      session.dispose();
+      rethrow;
+    }
+  }
+
+  /// Release the owned notifier after the gameplay widgets are unmounted.
+  /// Widget-owned tickers and global services are not managed here.
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    debug.dispose();
+  }
+}
