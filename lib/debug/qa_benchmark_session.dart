@@ -2,13 +2,14 @@ import '../game/balloon_spawner.dart';
 import '../game/game_state.dart';
 import '../tj_engine/engine/tj_engine.dart';
 import 'debug_controller.dart';
+import 'debug_log.dart';
 import 'qa_benchmark_engine_factory.dart';
 import 'qa_benchmark_flags.dart';
 
 /// Owns fresh benchmark objects, never borrowed from the player session.
 ///
-/// Not yet connected to gameplay. Global debug logging and audio services
-/// require separate isolation before this session can be mounted.
+/// Not yet connected to gameplay. Direct global log consumers and audio
+/// services require verification before this session can be mounted.
 class QaBenchmarkSession {
   final TJEngine engine;
   final GameState gameState;
@@ -20,7 +21,7 @@ class QaBenchmarkSession {
 
   QaBenchmarkSession._()
       : engine = QaBenchmarkEngineFactory.create(),
-        gameState = GameState(),
+        gameState = GameState(debugLog: DebugLog.isolated()),
         spawner = BalloonSpawner(),
         debug = DebugController();
 
