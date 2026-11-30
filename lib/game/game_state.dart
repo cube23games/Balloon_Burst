@@ -16,6 +16,11 @@ enum ScreenMode {
 
 /// Global game state shared across screens and systems
 class GameState {
+  GameState({DebugLog? debugLog})
+      : _debugLog = debugLog ?? DebugLog.instance;
+
+  final DebugLog _debugLog;
+
   // -------------------------------
   // Core runtime state
   // -------------------------------
@@ -309,30 +314,30 @@ class GameState {
   // DEBUG LOG FORWARDING
   // -------------------------------
   List<String> get debugLogs =>
-      DebugLog.instance.logs.toList();
+      _debugLog.logs.toList();
 
   bool get debugFrozen =>
-      DebugLog.instance.debugFrozen;
+      _debugLog.debugFrozen;
 
   Set<DebugEventType> get enabledFilters =>
-      DebugLog.instance.enabledFilters;
+      _debugLog.enabledFilters;
 
   void log(
     String message, {
     DebugEventType type =
         DebugEventType.system,
   }) {
-    DebugLog.instance.log(
+    _debugLog.log(
       message,
       type: type,
     );
   }
 
   void clearLogs() {
-    DebugLog.instance.clear();
+    _debugLog.clear();
   }
 
   void toggleFreeze() {
-    DebugLog.instance.toggleFreeze();
+    _debugLog.toggleFreeze();
   }
 }
