@@ -11,6 +11,9 @@ import 'qa_benchmark_flags.dart';
 /// Not yet connected to gameplay. Direct global log consumers and audio
 /// services require verification before this session can be mounted.
 class QaBenchmarkSession {
+  /// Fixed workload seed for comparable benchmark runs on the same SDK.
+  static const int spawnSeed = 45001;
+
   final TJEngine engine;
   final GameState gameState;
   final BalloonSpawner spawner;
@@ -22,7 +25,7 @@ class QaBenchmarkSession {
   QaBenchmarkSession._()
       : engine = QaBenchmarkEngineFactory.create(),
         gameState = GameState(debugLog: DebugLog.isolated()),
-        spawner = BalloonSpawner(),
+        spawner = BalloonSpawner(benchmarkSeed: spawnSeed),
         debug = DebugController();
 
   /// Rejects creation unless the dedicated build flag is enabled.
