@@ -46,6 +46,9 @@ jobs:
       - name: Verify benchmark regression tests
         run: flutter test test/qa_benchmark_*_test.dart
 
+      - name: Verify enabled benchmark session ownership
+        run: flutter test --dart-define=TJ45O_BENCHMARK=true test/qa_benchmark_session_ownership_test.dart
+
       # Trusted same-repo PRs and main can use the permanent signing key.
       # Forked PRs run tests but never receive or use signing secrets.
       - name: Prepare permanent release signing key
