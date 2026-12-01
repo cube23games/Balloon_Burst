@@ -43,6 +43,9 @@ jobs:
           flutter pub get
           flutter test test/skyward_world_one_test.dart test/skyward_ui_test.dart test/skyward_lead_test.dart test/endless_main_menu_test.dart test/skyward_wind_test.dart test/skyward_ribbon_test.dart test/skyward_mixed_hazards_test.dart test/skyward_leadstorm_test.dart test/skyward_carnival_gate_test.dart test/frame_gap_stats_test.dart test/flutter_frame_timing_stats_test.dart test/qa_gradient_balloon_glow_test.dart test/qa_tight_aura_glow_test.dart test/game_update_timing_stats_test.dart test/frame_phase_slow_stats_test.dart test/qa_android_window_frames_test.dart test/qa_ui_build_stats_test.dart test/qa_frame_scheduler_stats_test.dart test/qa_wall_clock_correlation_test.dart test/qa_frame_request_stats_test.dart test/qa_native_handoff_calibration_test.dart test/qa_clock_epoch_integrity_test.dart
 
+      - name: Verify benchmark regression tests
+        run: flutter test test/qa_benchmark_*_test.dart
+
       # Trusted same-repo PRs and main can use the permanent signing key.
       # Forked PRs run tests but never receive or use signing secrets.
       - name: Prepare permanent release signing key
