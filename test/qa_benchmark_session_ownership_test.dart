@@ -7,6 +7,8 @@ import 'package:balloon_burst/tj_engine/engine/tj_engine.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'qa_benchmark_seeded_spawning_test.dart' show replay;
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const saved = <String, Object>{
@@ -113,6 +115,40 @@ void main() {
       expect(normalState.debugLogs, normalLogs);
       expect(normalSpawner.totalPops, 0);
       expect(normalDebug.events, isEmpty);
+      await expectStorageUnchanged();
+    });
+
+    test('session seed reproduces spawn traces without touching player storage',
+        () async {
+      final first = await fresh();
+      final second = await fresh();
+      final normalSpawner = BalloonSpawner();
+      expect(QaBenchmarkSession.spawnSeed, 45001);
+      expect(first.spawner.benchmarkSeed, 45001);
+      expect(second.spawner.benchmarkSeed, 45001);
+      expect(first.spawner, isNot(same(second.spawner)));
+      expect(normalSpawner.benchmarkSeed, isNull);
+
+      final a = replay(first.spawner, progress: true);
+      expect(second.spawner.totalPops, 0);
+      final b = replay(second.spawner, progress: true);
+      expect(a.events, equals(b.events));
+      expect(a.thresholds, equals(b.thresholds));
+      expect(a.events.map((event) => event[1]).toSet(),
+          equals({1, 2, 3, 4}));
+      await expectStorageUnchanged();
+
+      first.dispose();
+      second.dispose();
+      final reopened = await fresh();
+      expect(reopened.spawner.benchmarkSeed, 45001);
+      expect(reopened.spawner.totalPops, 0);
+      final c = replay(reopened.spawner, progress: true);
+      expect(c.events, equals(a.events));
+      expect(c.thresholds, equals(a.thresholds));
+      expect(normalSpawner.totalPops, 0);
+      expect(normalSpawner.benchmarkSeed, isNull);
+      reopened.dispose();
       await expectStorageUnchanged();
     });
 
