@@ -420,7 +420,11 @@ class _GameScreenState extends State<GameScreen>
 
     unawaited(_logDeviceDiagnostics());
 
-    AudioPlayerService.warmUpPop();
+    // Benchmark mounting must not initialize the player's global audio pool.
+    // A controlled benchmark audio policy is a separate, pending milestone.
+    if (widget.benchmarkSession == null) {
+      AudioPlayerService.warmUpPop();
+    }
 
     widget.engine.difficulty.reset();
     widget.engine.runLifecycle.startRun(
