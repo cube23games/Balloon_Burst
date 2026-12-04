@@ -9,8 +9,8 @@ import 'qa_benchmark_flags.dart';
 
 /// Owns fresh benchmark objects, never borrowed from the player session.
 ///
-/// Not yet connected to gameplay. Direct global log consumers and audio
-/// services require verification before this session can be mounted.
+/// GameScreen accepts an explicit session binding, but benchmark navigation
+/// remains disabled pending mounted isolation and global service verification.
 class QaBenchmarkSession {
   /// Fixed workload seed for comparable benchmark runs on the same SDK.
   static const int spawnSeed = 45001;
@@ -49,11 +49,13 @@ class QaBenchmarkSession {
     }
   }
 
-  /// Release the owned notifier after the gameplay widgets are unmounted.
+  /// Stop the owned clock and release the notifier after gameplay unmounts.
+  /// Preserve timing evidence; do not reset or reuse a disposed session.
   /// Widget-owned tickers and global services are not managed here.
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    clock.stop();
     debug.dispose();
   }
 }
