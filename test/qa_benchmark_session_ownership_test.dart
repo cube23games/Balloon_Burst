@@ -304,5 +304,111 @@ void main() {
       expect(second.debug.events.single.message, 'still alive');
       await expectStorageUnchanged();
     });
+
+    test('disposing a fresh session stops its clock without adding time',
+        () async {
+      final session = await fresh();
+      expect(session.clock.isStopped, isFalse);
+      session.dispose();
+      session.dispose();
+      expect(session.isDisposed, isTrue);
+      expect(session.clock.isStopped, isTrue);
+      expect(session.clock.advance(const Duration(seconds: 1),
+          (_, __) => fail('disposed session executed a step')), 0);
+      expectFreshClock(session);
+      await expectStorageUnchanged();
+    });
+
+    test('disposal preserves timing evidence and catch-up invalidity', () async {
+      final session = await fresh();
+      final clock = session.clock;
+      expect(clock.advance(const Duration(milliseconds: 200), (_, __) {}), 4);
+      session.dispose();
+      expect(clock.isStopped, isTrue);
+      for (final delta in [Duration.zero, const Duration(seconds: 1)]) {
+        expect(clock.advance(delta, (_, __) => fail('disposed clock advanced')),
+            0);
+      }
+      session.dispose();
+      expect(clock.completedSteps, 4);
+      expect(clock.elapsedMilliseconds, 66);
+      expect(clock.pendingSteps, 8);
+      expect(clock.catchUpLimitHits, 1);
+      expect(clock.workloadValid, isFalse);
+      await expectStorageUnchanged();
+    });
+
+    test('disposal during a step counts that step and stops the batch',
+        () async {
+      final session = await fresh();
+      final clock = session.clock;
+      final indices = <int>[];
+      expect(
+        clock.advance(const Duration(microseconds: 66667), (_, index) {
+          indices.add(index);
+          if (index == 2) session.dispose();
+        }),
+        2,
+      );
+      expect(indices, [1, 2]);
+      expect(session.isDisposed, isTrue);
+      expect(clock.isStopped, isTrue);
+      expect(clock.completedSteps, 2);
+      expect(clock.elapsedMilliseconds, 33);
+      expect(clock.pendingSteps, 2);
+      expect(clock.workloadValid, isTrue);
+      expect(clock.advance(Duration.zero, (_, __) => fail('unexpected step')),
+          0);
+      await expectStorageUnchanged();
+    });
+
+    test('disposal preserves a failed step and its non-retry contract', () async {
+      final session = await fresh();
+      final clock = session.clock;
+      final failure = StateError('synthetic disposal failure');
+      expect(
+        () => clock.advance(const Duration(milliseconds: 50), (_, index) {
+          if (index == 2) {
+            session.dispose();
+            throw failure;
+          }
+        }),
+        throwsA(same(failure)),
+      );
+      expect(session.isDisposed, isTrue);
+      expect(clock.isStopped, isTrue);
+      expect(clock.completedSteps, 1);
+      expect(clock.pendingSteps, 2);
+      expect(clock.elapsedMilliseconds, 16);
+      expect(clock.workloadValid, isFalse);
+      expect(() => clock.advance(Duration.zero, (_, __) {}), throwsStateError);
+      await expectStorageUnchanged();
+    });
+
+    test('disposing a session does not stop another or a fresh replacement',
+        () async {
+      final first = await fresh();
+      final second = await fresh();
+      first.clock.advance(const Duration(milliseconds: 50), (_, __) {});
+      second.clock.advance(const Duration(microseconds: 16666), (_, __) {});
+      first.dispose();
+      expect(first.clock.isStopped, isTrue);
+      expect(first.clock.completedSteps, 3);
+      expect(second.clock.isStopped, isFalse);
+      expect(second.clock.advance(const Duration(microseconds: 1),
+          (_, index) => expect(index, 1)), 1);
+      final reopened = await fresh();
+      expect(reopened.clock.isStopped, isFalse);
+      expectFreshClock(reopened);
+      expect(reopened.clock.advance(const Duration(microseconds: 16666),
+          (_, __) => fail('inherited fractional time')), 0);
+      expect(reopened.clock.advance(const Duration(microseconds: 1),
+          (_, index) => expect(index, 1)), 1);
+      expect(first.clock.completedSteps, 3);
+      expect(first.clock.isStopped, isTrue);
+      expect(second.clock.completedSteps, 1);
+      expect(second.clock.isStopped, isFalse);
+      await expectStorageUnchanged();
+    });
   }
 }
