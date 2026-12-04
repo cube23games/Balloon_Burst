@@ -4,6 +4,10 @@ import 'package:balloon_burst/game/game_state.dart';
 import 'package:balloon_burst/game/balloon_spawner.dart';
 import 'package:balloon_burst/debug/debug_controller.dart';
 import 'package:balloon_burst/tj_engine/engine/tj_engine.dart';
+import 'package:balloon_burst/audio/audio_player.dart';
+import 'package:balloon_burst/screens/game_screen.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -408,6 +412,123 @@ void main() {
       expect(first.clock.isStopped, isTrue);
       expect(second.clock.completedSteps, 1);
       expect(second.clock.isStopped, isFalse);
+      await expectStorageUnchanged();
+    });
+
+    // Mount the real gameplay widget without enabling benchmark navigation.
+    Widget benchmarkGame(QaBenchmarkSession session, {bool enabled = true}) {
+      return MaterialApp(
+        home: TickerMode(
+          enabled: enabled,
+          child: GameScreen(
+            key: const ValueKey('mounted-benchmark-game'),
+            engine: session.engine,
+            gameState: session.gameState,
+            spawner: session.spawner,
+            benchmarkSession: session,
+            onRequestDebug: () {},
+            onMainMenu: () {},
+          ),
+        ),
+      );
+    }
+
+    void expectMountedSteps(QaBenchmarkSession session, int steps) {
+      expect(session.clock.completedSteps, steps);
+      expect(session.clock.elapsedMilliseconds, steps * 1000 ~/ 60);
+      expect(session.engine.difficulty.elapsed, closeTo(steps / 60, 1e-9));
+      expect(session.gameState.framesSinceStart, steps);
+      expect(session.clock.pendingSteps, 0);
+      expect(session.clock.catchUpLimitHits, 0);
+      expect(session.clock.workloadValid, isTrue);
+      expect(session.gameState.autoTapEnabled, isFalse);
+    }
+
+    testWidgets('mounted benchmark excludes repeated muted ticker intervals',
+        (tester) async {
+      final session = await fresh();
+      final audioBefore = AudioPlayerService.diagnosticSummary;
+      await tester.pumpWidget(benchmarkGame(session));
+      await tester.pump();
+      expectMountedSteps(session, 0);
+      await tester.pump(const Duration(milliseconds: 50));
+      expectMountedSteps(session, 3);
+
+      for (var cycle = 0; cycle < 2; cycle++) {
+        final before = 3 + cycle;
+        // Preserve sub-step time across the interruption, not the gap.
+        await tester.pump(const Duration(microseconds: 16666));
+        expectMountedSteps(session, before);
+        await tester.pumpWidget(benchmarkGame(session, enabled: false));
+        await tester.pump(const Duration(seconds: 5));
+        expectMountedSteps(session, before);
+        await tester.pumpWidget(benchmarkGame(session));
+        await tester.pump();
+        expectMountedSteps(session, before);
+        await tester.pump(const Duration(microseconds: 1));
+        expectMountedSteps(session, before + 1);
+      }
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(session.clock.isStopped, isTrue);
+      await tester.pump(const Duration(seconds: 1));
+      expectMountedSteps(session, 5);
+      expect(AudioPlayerService.diagnosticSummary, audioBefore);
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
+
+    testWidgets('initially muted benchmark starts with zero logical time',
+        (tester) async {
+      final session = await fresh();
+      await tester.pumpWidget(benchmarkGame(session, enabled: false));
+      await tester.pump(const Duration(seconds: 4));
+      expectMountedSteps(session, 0);
+      expect(session.clock.isStopped, isFalse);
+
+      await tester.pumpWidget(benchmarkGame(session));
+      await tester.pump();
+      expectMountedSteps(session, 0);
+      await tester.pump(const Duration(milliseconds: 50));
+      expectMountedSteps(session, 3);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(session.clock.isStopped, isTrue);
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
+
+    testWidgets('native pause and silent resume establish a fresh ticker epoch',
+        (tester) async {
+      final session = await fresh();
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      Future<void> nativeLifecycle(String method) async {
+        await messenger.handlePlatformMessage(
+          'com.cube23.balloonburst/lifecycle',
+          const StandardMethodCodec().encodeMethodCall(MethodCall(method)),
+          (_) {},
+        );
+      }
+
+      await tester.pumpWidget(benchmarkGame(session));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expectMountedSteps(session, 3);
+
+      await nativeLifecycle('nativePause');
+      await tester.pump(const Duration(seconds: 3));
+      expectMountedSteps(session, 3);
+      expect(session.clock.isStopped, isFalse);
+      await nativeLifecycle('nativeResumeSilent');
+      await tester.pump();
+      expectMountedSteps(session, 3);
+      await tester.pump(const Duration(milliseconds: 50));
+      expectMountedSteps(session, 6);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(session.clock.isStopped, isTrue);
+      expect(tester.takeException(), isNull);
       await expectStorageUnchanged();
     });
   }
