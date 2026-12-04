@@ -186,4 +186,147 @@ void main() {
     expect(other.completedSteps, 3);
     expect(other.elapsedMilliseconds, 50);
   });
+
+  for (var terminalStep = 1; terminalStep <= 4; terminalStep++) {
+    final stopAt = terminalStep;
+    test('terminal step $stopAt is counted and blocks later batch steps', () {
+      final indices = <int>[];
+      expect(clock.isStopped, isFalse);
+      expect(
+        clock.advance(const Duration(microseconds: 66667), (dt, index) {
+          expect(dt, QaBenchmarkClock.stepSeconds);
+          indices.add(index);
+          expect(clock.completedSteps, index - 1);
+          if (index == stopAt) {
+            clock.stop();
+            clock.stop();
+            expect(clock.isStopped, isTrue);
+          }
+        }),
+        stopAt,
+      );
+      expect(indices, List.generate(stopAt, (i) => i + 1));
+      expect(clock.isStopped, isTrue);
+      expect(clock.completedSteps, stopAt);
+      expect(clock.elapsedMilliseconds, stopAt * 1000 ~/ 60);
+      expect(clock.pendingSteps, 4 - stopAt);
+      expect(clock.catchUpLimitHits, 0);
+      expect(clock.workloadValid, isTrue);
+
+      for (final delta in [Duration.zero, const Duration(seconds: 1)]) {
+        expect(clock.advance(delta, (_, index) => fail('Unexpected step')), 0);
+      }
+      expect(clock.completedSteps, stopAt);
+      expect(clock.elapsedMilliseconds, stopAt * 1000 ~/ 60);
+      expect(clock.pendingSteps, 4 - stopAt);
+      expect(clock.catchUpLimitHits, 0);
+      expect(clock.workloadValid, isTrue);
+    });
+  }
+
+  test('stop before first advance rejects all simulation without adding time', () {
+    clock.stop();
+    clock.stop();
+    expect(clock.isStopped, isTrue);
+    expect(
+      clock.advance(const Duration(seconds: 1), (_, index) => fail('Unexpected step')),
+      0,
+    );
+    expect(clock.completedSteps, 0);
+    expect(clock.pendingSteps, 0);
+    expect(clock.elapsedMilliseconds, 0);
+    expect(clock.catchUpLimitHits, 0);
+    expect(clock.workloadValid, isTrue);
+  });
+
+  test('stop between callbacks preserves completed time and backlog', () {
+    expect(clock.advance(const Duration(milliseconds: 100), ignoreStep), 4);
+    clock.stop();
+    expect(clock.advance(Duration.zero, (_, index) => fail('Unexpected step')), 0);
+    expect(clock.isStopped, isTrue);
+    expect(clock.completedSteps, 4);
+    expect(clock.pendingSteps, 2);
+    expect(clock.elapsedMilliseconds, 66);
+    expect(clock.catchUpLimitHits, 1);
+    expect(clock.workloadValid, isFalse);
+  });
+
+  test('reset after terminal step clears latch, backlog and fractional time', () {
+    clock.advance(const Duration(microseconds: 70000), (_, index) {
+      if (index == 2) clock.stop();
+    });
+    expect(clock.isStopped, isTrue);
+    expect(clock.pendingSteps, 2);
+    clock.reset();
+    expect(clock.isStopped, isFalse);
+    expect(clock.completedSteps, 0);
+    expect(clock.pendingSteps, 0);
+    expect(clock.elapsedMilliseconds, 0);
+    expect(clock.catchUpLimitHits, 0);
+    expect(clock.workloadValid, isTrue);
+    expect(clock.advance(const Duration(microseconds: 16666), ignoreStep), 0);
+    expect(clock.advance(const Duration(microseconds: 1), (_, index) {
+      expect(index, 1);
+    }), 1);
+    expect(clock.completedSteps, 1);
+  });
+
+  test('terminal step cannot erase existing catch-up invalidity', () {
+    expect(clock.advance(const Duration(milliseconds: 200), (_, index) {
+      if (index == 2) clock.stop();
+    }), 2);
+    expect(clock.isStopped, isTrue);
+    expect(clock.completedSteps, 2);
+    expect(clock.pendingSteps, 10);
+    expect(clock.catchUpLimitHits, 1);
+    expect(clock.workloadValid, isFalse);
+    expect(clock.advance(const Duration(seconds: 1), ignoreStep), 0);
+    expect(clock.pendingSteps, 10);
+    expect(clock.catchUpLimitHits, 1);
+    expect(clock.workloadValid, isFalse);
+    clock.reset();
+    expect(clock.isStopped, isFalse);
+    expect(clock.workloadValid, isTrue);
+    expect(clock.catchUpLimitHits, 0);
+  });
+
+  test('stop followed by callback failure never counts failed terminal step', () {
+    final attempted = <int>[];
+    final failure = StateError('synthetic terminal failure');
+    expect(
+      () => clock.advance(const Duration(microseconds: 66667), (_, index) {
+        attempted.add(index);
+        if (index == 2) {
+          clock.stop();
+          throw failure;
+        }
+      }),
+      throwsA(same(failure)),
+    );
+    expect(attempted, [1, 2]);
+    expect(clock.isStopped, isTrue);
+    expect(clock.completedSteps, 1);
+    expect(clock.elapsedMilliseconds, 16);
+    expect(clock.pendingSteps, 3);
+    expect(clock.workloadValid, isFalse);
+    expect(() => clock.advance(Duration.zero, ignoreStep), throwsStateError);
+    clock.reset();
+    expect(clock.isStopped, isFalse);
+    expect(clock.workloadValid, isTrue);
+    expect(clock.advance(const Duration(milliseconds: 17), ignoreStep), 1);
+  });
+
+  test('stopping one clock never stops an independent clock', () {
+    final other = QaBenchmarkClock();
+    clock.advance(const Duration(milliseconds: 50), (_, index) => clock.stop());
+    expect(clock.isStopped, isTrue);
+    expect(clock.completedSteps, 1);
+    expect(other.isStopped, isFalse);
+    expect(other.advance(const Duration(milliseconds: 50), ignoreStep), 3);
+    expect(other.completedSteps, 3);
+    expect(other.workloadValid, isTrue);
+    clock.reset();
+    expect(other.completedSteps, 3);
+    expect(other.isStopped, isFalse);
+  });
 }
