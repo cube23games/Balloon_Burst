@@ -120,6 +120,7 @@ class _GameScreenState extends State<GameScreen>
 
   Duration _lastTime = Duration.zero;
   Duration? _benchmarkLastTick;
+  bool _benchmarkTickerEnabled = true;
   Size _lastSize = Size.zero;
 
   bool _showHud = false;
@@ -337,6 +338,22 @@ class _GameScreenState extends State<GameScreen>
         !identical(session.gameState, widget.gameState) ||
         !identical(session.spawner, widget.spawner)) {
       throw StateError('Invalid benchmark gameplay binding');
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (widget.benchmarkSession == null) return;
+
+    // A muted Flutter ticker can keep accumulating elapsed time even though
+    // its callbacks are suppressed. Both mute and unmute begin a new timing
+    // epoch; the next active callback establishes a baseline, not a delta.
+    final enabled = TickerMode.of(context);
+    if (_benchmarkTickerEnabled != enabled) {
+      _benchmarkTickerEnabled = enabled;
+      _benchmarkLastTick = null;
+      _lastTime = Duration.zero;
     }
   }
 
@@ -742,6 +759,10 @@ class _GameScreenState extends State<GameScreen>
     final benchmark = widget.benchmarkSession;
     if (benchmark != null && benchmark.isDisposed) {
       benchmark.clock.stop();
+      return;
+    }
+    if (benchmark != null && !_benchmarkTickerEnabled) {
+      _benchmarkLastTick = null;
       return;
     }
     if (_isRunEnded) {
