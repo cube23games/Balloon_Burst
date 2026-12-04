@@ -152,6 +152,119 @@ void main() {
       await expectStorageUnchanged();
     });
 
+    void expectFreshClock(QaBenchmarkSession session) {
+      expect(session.clock.completedSteps, 0);
+      expect(session.clock.pendingSteps, 0);
+      expect(session.clock.elapsedMilliseconds, 0);
+      expect(session.clock.catchUpLimitHits, 0);
+      expect(session.clock.workloadValid, isTrue);
+    }
+
+    test('fresh sessions own distinct clocks with zero timing state', () async {
+      final first = await fresh();
+      final second = await fresh();
+      expect(first.clock, isNot(same(second.clock)));
+      expectFreshClock(first);
+      expectFreshClock(second);
+      expect(first.clock.advance(const Duration(microseconds: 16666),
+          (_, __) => fail('unexpected step')), 0);
+      expect(second.clock.advance(const Duration(microseconds: 1),
+          (_, __) => fail('shared fractional time')), 0);
+      expect(first.clock.advance(const Duration(microseconds: 1),
+          (_, index) => expect(index, 1)), 1);
+      expect(first.clock.completedSteps, 1);
+      expectFreshClock(second);
+      await expectStorageUnchanged();
+    });
+
+    test('session clock advancement overload and reset remain isolated',
+        () async {
+      final first = await fresh();
+      final second = await fresh();
+      expect(first.clock.advance(const Duration(milliseconds: 200),
+          (_, __) {}), 4);
+      expect(first.clock.pendingSteps, 8);
+      expect(first.clock.catchUpLimitHits, 1);
+      expect(first.clock.workloadValid, isFalse);
+      expectFreshClock(second);
+      final indices = <int>[];
+      expect(second.clock.advance(const Duration(milliseconds: 50),
+          (_, index) => indices.add(index)), 3);
+      expect(indices, [1, 2, 3]);
+      expect(second.clock.elapsedMilliseconds, 50);
+      expect(second.clock.workloadValid, isTrue);
+      expect(first.clock.pendingSteps, 8);
+      expect(first.clock.completedSteps, 4);
+      first.clock.reset();
+      expectFreshClock(first);
+      expect(second.clock.completedSteps, 3);
+      expect(second.clock.elapsedMilliseconds, 50);
+      expect(second.clock.pendingSteps, 0);
+      expect(second.clock.catchUpLimitHits, 0);
+      expect(second.clock.workloadValid, isTrue);
+      await expectStorageUnchanged();
+    });
+
+    test('a failed simulation callback cannot invalidate another session',
+        () async {
+      final first = await fresh();
+      final second = await fresh();
+      final failure = StateError('synthetic session callback failure');
+      expect(
+        () => first.clock.advance(const Duration(milliseconds: 50),
+            (_, index) {
+          if (index == 2) throw failure;
+        }),
+        throwsA(same(failure)),
+      );
+      expect(first.clock.completedSteps, 1);
+      expect(first.clock.pendingSteps, 2);
+      expect(first.clock.workloadValid, isFalse);
+      expect(() => first.clock.advance(Duration.zero, (_, __) {}),
+          throwsStateError);
+      expectFreshClock(second);
+      expect(second.clock.advance(const Duration(milliseconds: 50),
+          (_, __) {}), 3);
+      expect(second.clock.workloadValid, isTrue);
+      expect(first.clock.workloadValid, isFalse);
+      expect(first.clock.completedSteps, 1);
+      await expectStorageUnchanged();
+    });
+
+    test('closing and reopening sessions preserves independent clock boundaries',
+        () async {
+      final first = await fresh();
+      final second = await fresh();
+      first.clock.advance(const Duration(microseconds: 200001), (_, __) {});
+      second.clock.advance(const Duration(milliseconds: 60), (_, __) {});
+      expect(first.clock.workloadValid, isFalse);
+      expect(first.clock.pendingSteps, 8);
+      expect(second.clock.completedSteps, 3);
+      first.dispose();
+      expect(first.isDisposed, isTrue);
+      expect(second.isDisposed, isFalse);
+      expect(second.clock.advance(const Duration(milliseconds: 7),
+          (_, index) => expect(index, 4)), 1);
+      expect(second.clock.completedSteps, 4);
+      expect(second.clock.workloadValid, isTrue);
+      final reopened = await fresh();
+      expect(reopened.clock, isNot(same(first.clock)));
+      expect(reopened.clock, isNot(same(second.clock)));
+      expectFreshClock(reopened);
+      expect(reopened.clock.advance(const Duration(microseconds: 16666),
+          (_, __) => fail('inherited fractional time')), 0);
+      expect(reopened.clock.advance(const Duration(microseconds: 1),
+          (_, index) => expect(index, 1)), 1);
+      expect(reopened.clock.completedSteps, 1);
+      expect(second.clock.completedSteps, 4);
+      expect(second.clock.workloadValid, isTrue);
+      reopened.dispose();
+      expect(second.clock.advance(const Duration(milliseconds: 17),
+          (_, index) => expect(index, 5)), 1);
+      expect(second.clock.completedSteps, 5);
+      await expectStorageUnchanged();
+    });
+
     test('disposing a session releases its notifier and is idempotent',
         () async {
       final session = await fresh();
