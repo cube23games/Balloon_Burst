@@ -808,6 +808,37 @@ class _GameScreenState extends State<GameScreen>
     // Monotonic wall time of this tick's synchronous game update only.
     // The preceding ticker gap is a separate clock; do not infer causality.
     final updateStartUs = _qaUpdateClock?.elapsedMicroseconds;
+    if (!_updateGameplayStep(dt)) {
+      if (mounted) setState(() {});
+      return;
+    }
+
+    if (isPerfHitch || _perfTraceClock >= _perfTraceInterval) {
+      _logPerfTrace(
+        label: isPerfHitch ? 'HITCH' : 'SNAP',
+        rawDt: rawDt,
+        dt: dt,
+      );
+
+      if (_perfTraceClock >= _perfTraceInterval) {
+        _perfTraceClock = 0.0;
+      }
+    }
+
+    if (updateStartUs != null) {
+      _qaGameUpdateTimings?.record(
+        durationMicros: _qaUpdateClock!.elapsedMicroseconds - updateStartUs,
+        precedingTickerHitch: isPerfHitch,
+      );
+    }
+    setState(() {});
+  }
+
+  /// Advances gameplay once, without recording ticker/frame diagnostics.
+  /// False preserves the existing early-victory path, which skips the
+  /// remaining frame diagnostics. Other run-end paths retain their behavior.
+  /// This still uses existing gameplay clocks and is not deterministic yet.
+  bool _updateGameplayStep(double dt) {
     widget.engine.update(dt);
 
     final shieldNow =
@@ -949,8 +980,7 @@ class _GameScreenState extends State<GameScreen>
       widget.engine.runLifecycle.endRun(EndReason.victory);
       _syncQaRunEvidence();
       _maybeSubmitLeaderboard();
-      if (mounted) setState(() {});
-      return;
+      return false;
     }
 
     if (!_canCountMisses && _balloons.isNotEmpty) {
@@ -1164,25 +1194,7 @@ class _GameScreenState extends State<GameScreen>
       world4Pops: BalloonSpawner.world4Pops,
     );
 
-    if (isPerfHitch || _perfTraceClock >= _perfTraceInterval) {
-      _logPerfTrace(
-        label: isPerfHitch ? 'HITCH' : 'SNAP',
-        rawDt: rawDt,
-        dt: dt,
-      );
-
-      if (_perfTraceClock >= _perfTraceInterval) {
-        _perfTraceClock = 0.0;
-      }
-    }
-
-    if (updateStartUs != null) {
-      _qaGameUpdateTimings?.record(
-        durationMicros: _qaUpdateClock!.elapsedMicroseconds - updateStartUs,
-        precedingTickerHitch: isPerfHitch,
-      );
-    }
-    setState(() {});
+    return true;
   }
 
   void _maybeSubmitLeaderboard() {
