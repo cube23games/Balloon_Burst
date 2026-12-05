@@ -7,6 +7,7 @@ import 'package:balloon_burst/tj_engine/engine/tj_engine.dart';
 import 'package:balloon_burst/audio/audio_player.dart';
 import 'package:balloon_burst/screens/game_screen.dart';
 import 'package:balloon_burst/screens/game/render/game_canvas.dart';
+import 'package:balloon_burst/screens/game/intro/carnival_intro_overlay.dart';
 import 'package:balloon_burst/gameplay/balloon.dart';
 import 'package:balloon_burst/tj_engine/engine/run/models/run_state.dart';
 import 'package:flutter/material.dart';
@@ -692,5 +693,122 @@ void main() {
         await expectStorageUnchanged();
       });
     }
+
+    testWidgets('mounted benchmark ignores manual hit and miss attempts',
+        (tester) async {
+      final session = await fresh();
+      final audioBefore = AudioPlayerService.diagnosticSummary;
+      await tester.pumpWidget(benchmarkGame(session));
+      await tester.pump();
+      // Finish the real intro and allow the seeded spawner to produce
+      // balloons, so the ordinary input eligibility gates are open.
+      for (var i = 0; i < 50; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expectMountedSteps(session, 150);
+      expect(find.byType(CarnivalIntroOverlay), findsNothing);
+      final finder = find.byType(GameCanvas);
+      final canvas = tester.widget<GameCanvas>(finder);
+      expect(canvas.balloons.any((balloon) => !balloon.isPopped), isTrue);
+      final size = tester.getSize(finder);
+      final origin = tester.getTopLeft(finder);
+      final target = Offset(size.width / 2, size.height / 2);
+      // Stage an unambiguous on-screen target, then test both real gestures
+      // and the exposed gameplay callback without advancing logical time.
+      canvas.balloons
+        ..clear()
+        ..add(Balloon(id: 'qa-manual-hit', y: target.dy));
+      await tester.pump();
+      expect(session.engine.input.consumeTap(), isFalse);
+      final mountedCanvas = tester.widget<GameCanvas>(finder);
+      await tester.tapAt(origin + target);
+      await tester.tapAt(origin + const Offset(25, 250));
+      mountedCanvas.onTapDown(TapDownDetails(
+        localPosition: target,
+        globalPosition: origin + target,
+      ));
+      await tester.pump();
+
+      expectMountedSteps(session, 150);
+      final run = session.engine.runLifecycle.getSnapshot();
+      expect(run.state, RunState.running);
+      expect(run.pops, 0);
+      expect(run.misses, 0);
+      expect(run.score, 0);
+      expect(run.streak, 0);
+      expect(session.spawner.totalPops, 0);
+      expect(session.spawner.recentHits, 0);
+      expect(session.spawner.recentMisses, 0);
+      expect(session.engine.input.consumeTap(), isFalse);
+      final after = tester.widget<GameCanvas>(finder);
+      expect(after.balloons.single.id, 'qa-manual-hit');
+      expect(after.balloons.single.isPopped, isFalse);
+      expect(after.particles, isEmpty);
+      expect(after.shockwaves, isEmpty);
+      expect(after.missPopups, isEmpty);
+      expect(after.scoreBursts, isEmpty);
+      expect(session.engine.wallet.balance, 0);
+      expect(AudioPlayerService.diagnosticSummary, audioBefore);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(session.clock.isStopped, isTrue);
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
+
+    testWidgets('mounted benchmark ignores legacy auto-tap settings and hides controls',
+        (tester) async {
+      final session = await fresh();
+      final audioBefore = AudioPlayerService.diagnosticSummary;
+      // Deliberately inject legacy QA settings; they are not authorization
+      // to activate a controlled benchmark workload.
+      session.gameState.autoTapEnabled = true;
+      await tester.pumpWidget(benchmarkGame(session));
+      await tester.pump();
+      for (var i = 0; i < 50; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.byType(CarnivalIntroOverlay), findsNothing);
+      final finder = find.byType(GameCanvas);
+      expect(tester.widget<GameCanvas>(finder).balloons, isNotEmpty);
+      await tester.tap(find.byTooltip('Show debug HUD'));
+      await tester.pump();
+      expect(tester.widget<GameCanvas>(finder).showHud, isTrue);
+      expect(find.text('AUTO: ON'), findsNothing);
+      expect(find.text('AUTO: OFF'), findsNothing);
+      expect(find.text('MODE: CLEAN'), findsNothing);
+      expect(find.text('MODE: HUMAN'), findsNothing);
+      expect(find.text('MODE: FAIL'), findsNothing);
+
+      for (var mode = 0; mode < 3; mode++) {
+        session.gameState.autoTapModeIndex = mode;
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        final run = session.engine.runLifecycle.getSnapshot();
+        expect(run.state, RunState.running);
+        expect(run.pops, 0);
+        expect(run.misses, 0);
+        expect(run.escapes, 0);
+        expect(run.score, 0);
+        expect(session.spawner.totalPops, 0);
+        expect(session.engine.input.consumeTap(), isFalse);
+        expect(tester.widget<GameCanvas>(finder).balloons, isNotEmpty);
+        expect(tester.widget<GameCanvas>(finder).balloons.every(
+            (balloon) => !balloon.isPopped), isTrue);
+        expect(session.clock.completedSteps, 180 + mode * 30);
+        expect(session.clock.workloadValid, isTrue);
+      }
+      expect(session.gameState.framesSinceStart, 240);
+      expect(session.engine.difficulty.elapsed, closeTo(4.0, 1e-9));
+      expect(session.clock.pendingSteps, 0);
+      expect(session.engine.wallet.balance, 0);
+      expect(AudioPlayerService.diagnosticSummary, audioBefore);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(session.clock.isStopped, isTrue);
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
   }
 }
