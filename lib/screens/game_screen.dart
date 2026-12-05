@@ -1476,6 +1476,28 @@ class _GameScreenState extends State<GameScreen>
   void _handleTap(TapDownDetails details) {
     // Manual and legacy QA taps cannot alter a controlled benchmark workload.
     if (widget.benchmarkSession != null) return;
+    _applyGameplayTap(details);
+  }
+
+  /// Private entry point for a future session-owned input controller.
+  /// Only an opted-in, live benchmark may tap inside its logical step.
+  void _handleBenchmarkTapAt(Offset localPosition) {
+    final session = widget.benchmarkSession;
+    if (session == null ||
+        session.autoTapMode == null ||
+        session.isDisposed ||
+        session.clock.isStopped ||
+        _benchmarkActiveStep == null ||
+        !mounted) {
+      return;
+    }
+    _applyGameplayTap(TapDownDetails(
+      localPosition: localPosition,
+      globalPosition: localPosition,
+    ));
+  }
+
+  void _applyGameplayTap(TapDownDetails details) {
     if (_showIntro) return;
     if (_isGameplayFrozenByLifecycle) return;
     if (_isRunEnded || !_canCountMisses) return;
@@ -1511,7 +1533,9 @@ class _GameScreenState extends State<GameScreen>
       controller: _controller,
       surge: _surge,
       balloonRadius: balloonRadius,
-      hitForgiveness: _effectiveHitForgiveness,
+      hitForgiveness: widget.benchmarkSession == null
+          ? _effectiveHitForgiveness
+          : hitForgiveness,
     );
 
     final missesAfter = _controller.missCount;
@@ -1615,7 +1639,7 @@ class _GameScreenState extends State<GameScreen>
     final shouldPlayPopSound =
         !_skipPopAudioDuringLagForgiveness || _lagForgivenessTicks == 0;
 
-    if (shouldPlayPopSound) {
+    if (widget.benchmarkSession == null && shouldPlayPopSound) {
       AudioPlayerService.playPop();
     }
 
@@ -1681,7 +1705,7 @@ class _GameScreenState extends State<GameScreen>
     final prevMilestone = _milestoneForStreak(prevStreak);
     final nextMilestone = _milestoneForStreak(nextStreak);
 
-    if (nextMilestone > prevMilestone) {
+    if (widget.benchmarkSession == null && nextMilestone > prevMilestone) {
       AudioPlayerService.playStreakMilestone(nextMilestone);
     }
 
