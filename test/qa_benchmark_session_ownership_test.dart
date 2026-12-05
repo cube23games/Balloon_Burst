@@ -1,3 +1,4 @@
+import 'package:balloon_burst/debug/auto_tap/auto_tap_controller.dart';
 import 'package:balloon_burst/debug/qa_benchmark_flags.dart';
 import 'package:balloon_burst/debug/qa_benchmark_session.dart';
 import 'package:balloon_burst/game/game_state.dart';
@@ -810,5 +811,140 @@ void main() {
       expect(tester.takeException(), isNull);
       await expectStorageUnchanged();
     });
+
+    for (final mode in AutoTapMode.values) {
+      testWidgets('mounted active ${mode.name} workload matches frame schedules',
+          (tester) async {
+        Future<List<Map<String, Object?>>> replayActive(
+          List<int> partition, {
+          bool injectLegacyInput = false,
+        }) async {
+          expect(partition.fold<int>(0, (a, b) => a + b), 100000);
+          final session = await QaBenchmarkSession.create(autoTapMode: mode);
+          sessions.add(session);
+          final audioBefore = AudioPlayerService.diagnosticSummary;
+          final checkpoints = <Map<String, Object?>>[];
+          final finder = find.byType(GameCanvas);
+          var sawParticles = false;
+          var sawShockwaves = false;
+          var sawScoreBursts = false;
+          await tester.pumpWidget(benchmarkGame(session));
+          await tester.pump();
+          expectMountedSteps(session, 0);
+          expect(find.byType(CarnivalIntroOverlay), findsNothing);
+
+          for (var block = 1; block <= 60; block++) {
+            for (final us in partition) {
+              await tester.pump(Duration(microseconds: us));
+              final canvas = tester.widget<GameCanvas>(finder);
+              sawParticles = sawParticles || canvas.particles.isNotEmpty;
+              sawShockwaves = sawShockwaves || canvas.shockwaves.isNotEmpty;
+              sawScoreBursts = sawScoreBursts || canvas.scoreBursts.isNotEmpty;
+            }
+            final run = session.engine.runLifecycle.getSnapshot();
+            final canvas = tester.widget<GameCanvas>(finder);
+            final spawner = session.spawner;
+            final steps = block * 6;
+            expect(session.clock.completedSteps, steps);
+            expect(session.clock.pendingSteps, 0);
+            expect(session.clock.catchUpLimitHits, 0);
+            expect(session.clock.workloadValid, isTrue);
+            expect(session.clock.isStopped, isFalse);
+            expect(session.gameState.framesSinceStart, steps);
+            expect(session.engine.difficulty.elapsed, closeTo(steps / 60, 1e-9));
+            expect(run.state, RunState.running);
+            expect(session.autoTapMode, mode);
+            if (steps < 120) {
+              expect(run.pops, 0, reason: 'Input must wait for logical warm-up');
+              expect(run.misses, 0);
+            }
+
+            if (injectLegacyInput && block == 30) {
+              // Attempts to alter the active workload must be ignored,
+              // even after warm-up and during a configured active session.
+              session.gameState.autoTapEnabled = true;
+              session.gameState.autoTapModeIndex = (mode.index + 1) % 3;
+              final beforePops = run.pops;
+              final beforeMisses = run.misses;
+              final beforeScore = run.score;
+              canvas.onTapDown(TapDownDetails(
+                localPosition: const Offset(25, 250),
+                globalPosition: const Offset(25, 250),
+              ));
+              final after = session.engine.runLifecycle.getSnapshot();
+              expect(after.pops, beforePops);
+              expect(after.misses, beforeMisses);
+              expect(after.score, beforeScore);
+            }
+
+            // Compare logical gameplay and deterministic feedback.
+            // Random particle coordinates/counts are deliberately excluded
+            // until their independent random stream is integrated.
+            checkpoints.add({
+              'steps': steps,
+              'pops': run.pops,
+              'misses': run.misses,
+              'escapes': run.escapes,
+              'score': run.score,
+              'streak': run.streak,
+              'bestStreak': run.bestStreak,
+              'accuracy': run.accuracy01,
+              'mercy': session.gameState.mercyEscapesPrevented,
+              'controllerAccuracy': canvas.recentAccuracy,
+              'totalPops': spawner.totalPops,
+              'recentHits': spawner.recentHits,
+              'recentMisses': spawner.recentMisses,
+              'world': spawner.currentWorld,
+              'spawnInterval': spawner.spawnInterval,
+              'lastSpawnBatch': spawner.lastSpawnBatch,
+              'speed': spawner.combinedSpeedMultiplier,
+              'popShake': canvas.popShake,
+              'balloons': [
+                for (final b in canvas.balloons)
+                  [b.id, b.type.name, b.y, b.xOffset, b.baseXOffset,
+                    b.phase, b.age, b.isPopped, b.ribbonGroupId],
+              ],
+              'shockwaves': [
+                for (final w in canvas.shockwaves)
+                  [w.x, w.y, w.age, w.life],
+              ],
+              'scoreBursts': [
+                for (final b in canvas.scoreBursts)
+                  [b.id, b.x, b.y, b.value, b.ageS, b.lifetimeS, b.isPerfect],
+              ],
+            });
+          }
+          final run = session.engine.runLifecycle.getSnapshot();
+          expect(run.pops, greaterThan(0),
+              reason: 'Equivalence must exercise real seeded balloon pops');
+          expect(run.score, greaterThan(0));
+          expect(run.pops, session.spawner.totalPops);
+          expect(sawParticles, isTrue);
+          expect(sawShockwaves, isTrue);
+          expect(sawScoreBursts, isTrue);
+          expect(session.gameState.autoTapEnabled, injectLegacyInput);
+          expect(session.engine.wallet.balance, 0);
+          expect(session.engine.lastRunReward, isNull);
+          expect(session.engine.leaderboard.entries, isEmpty);
+          expect(AudioPlayerService.diagnosticSummary, audioBefore);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+          expect(session.clock.isStopped, isTrue);
+          expect(tester.takeException(), isNull);
+          await expectStorageUnchanged();
+          return checkpoints;
+        }
+
+        final fast = await replayActive(List<int>.filled(10, 10000));
+        final slow = await replayActive([50000, 50000],
+            injectLegacyInput: true);
+        final irregular = await replayActive([1000, 49000, 17000, 33000],
+            injectLegacyInput: true);
+        expect(slow, equals(fast),
+            reason: '20 FPS grouping and legacy input must not change workload');
+        expect(irregular, equals(fast),
+            reason: 'Irregular grouping and legacy input must not change workload');
+      });
+    }
   }
 }
