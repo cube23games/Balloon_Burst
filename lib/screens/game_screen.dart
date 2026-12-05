@@ -10,6 +10,7 @@ import 'package:balloon_burst/audio/audio_player.dart';
 import 'package:balloon_burst/debug/auto_tap/auto_tap_controller.dart';
 import 'package:balloon_burst/debug/debug_log.dart';
 import 'package:balloon_burst/debug/qa_benchmark_flags.dart';
+import 'package:balloon_burst/debug/qa_benchmark_clock.dart';
 import 'package:balloon_burst/debug/qa_benchmark_session.dart';
 import 'package:balloon_burst/debug/frame_gap_stats.dart';
 import 'package:balloon_burst/debug/flutter_frame_timing_stats.dart';
@@ -120,6 +121,19 @@ class _GameScreenState extends State<GameScreen>
 
   Duration _lastTime = Duration.zero;
   Duration? _benchmarkLastTick;
+  int? _benchmarkActiveStep;
+  static final DateTime _benchmarkTapEpoch = DateTime.utc(2000);
+
+  // During a callback use its logical end-of-step time. Outside a callback
+  // use only successfully completed steps; lifecycle gaps never add time.
+  DateTime _benchmarkTapNow() {
+    final clock = widget.benchmarkSession!.clock;
+    final step = _benchmarkActiveStep ?? clock.completedSteps;
+    return _benchmarkTapEpoch.add(Duration(
+      microseconds: step * Duration.microsecondsPerSecond ~/
+          QaBenchmarkClock.stepsPerSecond,
+    ));
+  }
   bool _benchmarkTickerEnabled = true;
   Size _lastSize = Size.zero;
 
@@ -438,6 +452,7 @@ class _GameScreenState extends State<GameScreen>
       tier: TierController(),
       speed: SpeedCurve(),
       gameState: widget.gameState,
+      tapNow: widget.benchmarkSession == null ? null : _benchmarkTapNow,
     );
 
     _surge = WorldSurgePulse(vsync: this);
@@ -923,8 +938,13 @@ class _GameScreenState extends State<GameScreen>
     if (previous == null || clock.isStopped) return true;
 
     var continueFrame = true;
-    clock.advance(elapsed - previous, (stepDt, _) {
-      continueFrame = _updateGameplayStep(stepDt);
+    clock.advance(elapsed - previous, (stepDt, stepIndex) {
+      _benchmarkActiveStep = stepIndex;
+      try {
+        continueFrame = _updateGameplayStep(stepDt);
+      } finally {
+        _benchmarkActiveStep = null;
+      }
       // The helper's bool controls legacy diagnostics, not run state.
       // Stop after a successful terminal step, before any subsequent step.
       if (!continueFrame || !mounted || session.isDisposed ||
@@ -1200,10 +1220,9 @@ class _GameScreenState extends State<GameScreen>
     }
 
     if (escapedThisTick > 0) {
-      final tapTime = _controller.lastTapTime;
+      final tapAge = _controller.timeSinceLastTap;
 
-      if (tapTime != null &&
-          DateTime.now().difference(tapTime) < _mercyWindow) {
+      if (tapAge != null && tapAge < _mercyWindow) {
         widget.gameState.recordMercyEscapePrevention(
           escapesPrevented: escapedThisTick,
           world: widget.spawner.currentWorld,
