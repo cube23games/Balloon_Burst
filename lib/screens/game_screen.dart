@@ -1262,17 +1262,21 @@ class _GameScreenState extends State<GameScreen>
 
     _controller.update(_balloons, dt);
 
-    _autoTapController
-      ..enabled = widget.gameState.autoTapEnabled
-      ..mode = _autoTapModeFromIndex(widget.gameState.autoTapModeIndex);
+    // Legacy QA auto-tap uses wall time and frame-sensitive input behavior.
+    // Never consume it in a benchmark; controlled input is wired separately.
+    if (widget.benchmarkSession == null) {
+      _autoTapController
+        ..enabled = widget.gameState.autoTapEnabled
+        ..mode = _autoTapModeFromIndex(widget.gameState.autoTapModeIndex);
 
-    _autoTapController.update(
-      canTap:
-          !_showIntro && !_isRunEnded && !_isGameplayFrozenByLifecycle && _canCountMisses,
-      lastSize: _lastSize,
-      balloons: _balloons,
-      onTapAt: _handleAutoTapAt,
-    );
+      _autoTapController.update(
+        canTap:
+            !_showIntro && !_isRunEnded && !_isGameplayFrozenByLifecycle && _canCountMisses,
+        lastSize: _lastSize,
+        balloons: _balloons,
+        onTapAt: _handleAutoTapAt,
+      );
+    }
 
     final escapesNow =
         _syncQaRunEvidence();
@@ -1348,6 +1352,7 @@ class _GameScreenState extends State<GameScreen>
   }
 
   void _toggleAutoTap() {
+    if (widget.benchmarkSession != null) return;
     setState(() {
       widget.gameState.toggleAutoTap();
     });
@@ -1358,6 +1363,7 @@ class _GameScreenState extends State<GameScreen>
   }
 
   void _cycleAutoTapMode() {
+    if (widget.benchmarkSession != null) return;
     setState(() {
       widget.gameState.cycleAutoTapMode();
     });
@@ -1449,6 +1455,8 @@ class _GameScreenState extends State<GameScreen>
   }
 
   void _handleTap(TapDownDetails details) {
+    // Manual and legacy QA taps cannot alter a controlled benchmark workload.
+    if (widget.benchmarkSession != null) return;
     if (_showIntro) return;
     if (_isGameplayFrozenByLifecycle) return;
     if (_isRunEnded || !_canCountMisses) return;
@@ -2102,7 +2110,8 @@ class _GameScreenState extends State<GameScreen>
                     ),
                   ),
                 ),
-              if ((!_isSkyward || !_isRunEnded) &&
+              if (widget.benchmarkSession == null &&
+                  (!_isSkyward || !_isRunEnded) &&
                   _showHud && (kDebugMode || kEnableQaAutoTap))
                 Positioned(
                   top: 104,
