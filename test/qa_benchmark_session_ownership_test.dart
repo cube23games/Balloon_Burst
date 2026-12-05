@@ -7,6 +7,7 @@ import 'package:balloon_burst/tj_engine/engine/tj_engine.dart';
 import 'package:balloon_burst/audio/audio_player.dart';
 import 'package:balloon_burst/screens/game_screen.dart';
 import 'package:balloon_burst/screens/game/render/game_canvas.dart';
+import 'package:balloon_burst/gameplay/balloon.dart';
 import 'package:balloon_burst/tj_engine/engine/run/models/run_state.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -616,5 +617,80 @@ void main() {
       expect(irregular, equals(fast),
           reason: 'Irregular frame grouping must not change simulation state');
     });
+
+    for (final reason in [EndReason.victory, EndReason.escapeLimit]) {
+      testWidgets('mounted benchmark stops mid-batch on ${reason.name}',
+          (tester) async {
+        final session = await fresh();
+        final audioBefore = AudioPlayerService.diagnosticSummary;
+        await tester.pumpWidget(benchmarkGame(session));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expectMountedSteps(session, 3);
+        expect(session.engine.runLifecycle.state, RunState.running);
+
+        final canvas = tester.widget<GameCanvas>(find.byType(GameCanvas));
+        expect(canvas.balloons, isEmpty);
+        final victory = reason == EndReason.victory;
+        if (victory) {
+          // Deliberately stage the existing victory condition. Exercise the
+          // actual early-return path, not a synthetic clock callback.
+          session.spawner.totalPops = 500;
+        } else {
+          // At phase zero each standard balloon rises two pixels per step.
+          // Starting at -13, all three cross the -16 exit on step two,
+          // triggering the actual escape-limit path.
+          canvas.balloons.addAll([
+            for (var i = 0; i < 3; i++)
+              Balloon(id: 'qa-terminal-$i', y: -13, phase: 0),
+          ]);
+        }
+
+        // Four logical steps available. Victory occurs on the first;
+        // escape failure on the second. Neither may execute later steps.
+        await tester.pump(const Duration(microseconds: 66667));
+        final expectedSteps = victory ? 4 : 5;
+        final expectedUpdates = victory ? 3 : 5;
+        final expectedBacklog = victory ? 3 : 2;
+        final summary = session.engine.runLifecycle.latestSummary;
+        expect(summary, isNotNull);
+        expect(summary!.endReason, reason);
+        expect(summary.escapes, victory ? 0 : 3);
+        expect(session.engine.runLifecycle.state, RunState.ended);
+
+        void expectFrozen() {
+          expect(session.clock.isStopped, isTrue);
+          expect(session.clock.completedSteps, expectedSteps);
+          expect(session.clock.pendingSteps, expectedBacklog);
+          expect(session.clock.elapsedMilliseconds, expectedSteps * 1000 ~/ 60);
+          expect(session.clock.catchUpLimitHits, 0);
+          expect(session.clock.workloadValid, isTrue);
+          expect(session.engine.difficulty.elapsed,
+              closeTo(expectedSteps / 60, 1e-9));
+          // Legacy early victory skips the controller update. An escape
+          // terminal step completes that update before stopping the clock.
+          expect(session.gameState.framesSinceStart, expectedUpdates);
+          expect(session.engine.runLifecycle.latestSummary, same(summary));
+          expect(session.engine.wallet.balance, 0);
+          expect(session.engine.lastRunReward, isNull);
+          expect(session.engine.leaderboard.entries, isEmpty);
+        }
+
+        expectFrozen();
+        expect(tester.widget<GameCanvas>(find.byType(GameCanvas)).balloons,
+            isEmpty);
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.pump(const Duration(milliseconds: 200));
+        expectFrozen();
+        await tester.pumpWidget(const SizedBox.shrink());
+        // Drain the existing results overlay's delayed callbacks after
+        // unmount. They must not restart simulation or credit rewards.
+        await tester.pump(const Duration(seconds: 2));
+        expectFrozen();
+        expect(AudioPlayerService.diagnosticSummary, audioBefore);
+        expect(tester.takeException(), isNull);
+        await expectStorageUnchanged();
+      });
+    }
   }
 }
