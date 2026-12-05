@@ -7,6 +7,8 @@ on:
   pull_request:
     branches:
       - main
+    # Re-run when the draft becomes review-ready or acceptance is requested.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled, unlabeled]
 
 permissions:
   contents: read
@@ -14,6 +16,11 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # Fast feedback is restricted to this same-repository draft QA branch.
+    # All other branches and main retain the existing full-build policy.
+    # Add full-apk-build to the PR to request signed acceptance artifacts.
+    env:
+      BB_CI_PROFILE: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'tj-45o-b-raster-isolation-qa' && !contains(github.event.pull_request.labels.*.name, 'full-apk-build') && 'regression-only' || 'full' }}
 
     steps:
       - name: Checkout
@@ -49,10 +56,26 @@ jobs:
       - name: Verify enabled benchmark session ownership
         run: flutter test --dart-define=TJ45O_BENCHMARK=true test/qa_benchmark_session_ownership_test.dart
 
+      - name: Report CI verification profile
+        run: |
+          set -euo pipefail
+          echo "CI verification profile: $BB_CI_PROFILE"
+          {
+            echo "### CI verification profile: $BB_CI_PROFILE"
+            echo "- Commit: $GITHUB_SHA"
+            if [[ "$BB_CI_PROFILE" == "regression-only" ]]; then
+              echo "- All regression suites passed; APK builds and signing verification intentionally skipped."
+              echo "- No installable acceptance artifacts from this run."
+              echo "- Request full-apk-build on the draft PR before device or release acceptance."
+            else
+              echo "- Full existing build policy; signing remains restricted to trusted sources."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
       # Trusted same-repo PRs and main can use the permanent signing key.
       # Forked PRs run tests but never receive or use signing secrets.
       - name: Prepare permanent release signing key
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         shell: bash
         env:
           BB_SIGNING_KEYSTORE_B64: ${{ secrets.BB_SIGNING_KEYSTORE_B64 }}
@@ -85,6 +108,7 @@ jobs:
           echo "BB_SIGNING_KEYSTORE_FILE=$key_path" >> "$GITHUB_ENV"
 
       - name: Install Android command-line tools
+        if: env.BB_CI_PROFILE == 'full'
         shell: bash
         run: |
           set -euxo pipefail
@@ -113,6 +137,7 @@ jobs:
             "build-tools;35.0.0"
 
       - name: Prepare artifact directory
+        if: env.BB_CI_PROFILE == 'full'
         run: |
           rm -rf artifacts
           mkdir -p artifacts
@@ -120,7 +145,7 @@ jobs:
       # Both APKs deliberately use one signing identity and one versionCode.
       # Do not replace these credentials with ephemeral debug keys.
       - name: Build public release APK
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         env:
           BB_SIGNING_STORE_PASSWORD: ${{ secrets.BB_SIGNING_STORE_PASSWORD }}
           BB_SIGNING_KEY_ALIAS: ${{ secrets.BB_SIGNING_KEY_ALIAS }}
@@ -134,7 +159,7 @@ jobs:
             artifacts/balloon-burst-public-release.apk
 
       - name: Build internal QA APK
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         env:
           BB_SIGNING_STORE_PASSWORD: ${{ secrets.BB_SIGNING_STORE_PASSWORD }}
           BB_SIGNING_KEY_ALIAS: ${{ secrets.BB_SIGNING_KEY_ALIAS }}
@@ -148,7 +173,7 @@ jobs:
             artifacts/balloon-burst-internal-qa.apk
 
       - name: Build glow experiment QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         env:
           BB_SIGNING_STORE_PASSWORD: ${{ secrets.BB_SIGNING_STORE_PASSWORD }}
           BB_SIGNING_KEY_ALIAS: ${{ secrets.BB_SIGNING_KEY_ALIAS }}
@@ -160,7 +185,7 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk artifacts/balloon-burst-internal-qa-glow-experiment.apk
 
       - name: Build tight aura V2 internal QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         env:
           BB_SIGNING_STORE_PASSWORD: ${{ secrets.BB_SIGNING_STORE_PASSWORD }}
           BB_SIGNING_KEY_ALIAS: ${{ secrets.BB_SIGNING_KEY_ALIAS }}
@@ -172,7 +197,7 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk artifacts/balloon-burst-internal-qa-tight-aura-v2.apk
 
       - name: Build frame-pacing diagnostics QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         env:
           BB_SIGNING_STORE_PASSWORD: ${{ secrets.BB_SIGNING_STORE_PASSWORD }}
           BB_SIGNING_KEY_ALIAS: ${{ secrets.BB_SIGNING_KEY_ALIAS }}
@@ -184,7 +209,7 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk artifacts/balloon-burst-internal-qa-frame-pacing.apk
 
       - name: Build frame-phase correlation QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         env:
           BB_SIGNING_STORE_PASSWORD: ${{ secrets.BB_SIGNING_STORE_PASSWORD }}
           BB_SIGNING_KEY_ALIAS: ${{ secrets.BB_SIGNING_KEY_ALIAS }}
@@ -196,7 +221,7 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk artifacts/balloon-burst-internal-qa-frame-phases.apk
 
       - name: Build Android presentation QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         env:
           BB_SIGNING_STORE_PASSWORD: ${{ secrets.BB_SIGNING_STORE_PASSWORD }}
           BB_SIGNING_KEY_ALIAS: ${{ secrets.BB_SIGNING_KEY_ALIAS }}
@@ -208,7 +233,7 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk artifacts/balloon-burst-internal-qa-android-presentation.apk
 
       - name: Build UI-build and navigation diagnostics QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         env:
           BB_SIGNING_STORE_PASSWORD: ${{ secrets.BB_SIGNING_STORE_PASSWORD }}
           BB_SIGNING_KEY_ALIAS: ${{ secrets.BB_SIGNING_KEY_ALIAS }}
@@ -220,7 +245,7 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk artifacts/balloon-burst-internal-qa-ui-build.apk
 
       - name: Build frame-scheduler diagnostics QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         env:
           BB_SIGNING_STORE_PASSWORD: ${{ secrets.BB_SIGNING_STORE_PASSWORD }}
           BB_SIGNING_KEY_ALIAS: ${{ secrets.BB_SIGNING_KEY_ALIAS }}
@@ -232,7 +257,7 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk artifacts/balloon-burst-internal-qa-frame-scheduler.apk
 
       - name: Build wall-clock correlation QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         env:
           BB_SIGNING_STORE_PASSWORD: ${{ secrets.BB_SIGNING_STORE_PASSWORD }}
           BB_SIGNING_KEY_ALIAS: ${{ secrets.BB_SIGNING_KEY_ALIAS }}
@@ -244,7 +269,7 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk artifacts/balloon-burst-internal-qa-wall-clock.apk
 
       - name: Build framework frame-request correlation QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         env:
           BB_SIGNING_STORE_PASSWORD: ${{ secrets.BB_SIGNING_STORE_PASSWORD }}
           BB_SIGNING_KEY_ALIAS: ${{ secrets.BB_SIGNING_KEY_ALIAS }}
@@ -256,7 +281,7 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk artifacts/balloon-burst-internal-qa-frame-request.apk
 
       - name: Build native-to-Flutter handoff QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         env:
           BB_SIGNING_STORE_PASSWORD: ${{ secrets.BB_SIGNING_STORE_PASSWORD }}
           BB_SIGNING_KEY_ALIAS: ${{ secrets.BB_SIGNING_KEY_ALIAS }}
@@ -268,7 +293,7 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk artifacts/balloon-burst-internal-qa-native-handoff.apk
 
       - name: Build clock-epoch integrity QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         env:
           BB_SIGNING_STORE_PASSWORD: ${{ secrets.BB_SIGNING_STORE_PASSWORD }}
           BB_SIGNING_KEY_ALIAS: ${{ secrets.BB_SIGNING_KEY_ALIAS }}
@@ -280,7 +305,7 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk artifacts/balloon-burst-internal-qa-clock-epoch.apk
 
       - name: Build TJ-45N app-frame breadcrumbs QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         env:
           BB_SIGNING_STORE_PASSWORD: ${{ secrets.BB_SIGNING_STORE_PASSWORD }}
           BB_SIGNING_KEY_ALIAS: ${{ secrets.BB_SIGNING_KEY_ALIAS }}
@@ -292,7 +317,7 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk artifacts/balloon-burst-internal-qa-app-frame.apk
 
       - name: Build TJ-45O-A paint-cost QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         env:
           BB_SIGNING_STORE_PASSWORD: ${{ secrets.BB_SIGNING_STORE_PASSWORD }}
           BB_SIGNING_KEY_ALIAS: ${{ secrets.BB_SIGNING_KEY_ALIAS }}
@@ -304,7 +329,7 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk artifacts/balloon-burst-internal-qa-paint-cost.apk
 
       - name: Verify signatures and incrementing versionCode
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         shell: bash
         run: |
           set -euo pipefail
@@ -415,7 +440,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload public release APK
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/upload-artifact@v4
         with:
           name: balloon-burst-public-release-apk
@@ -423,7 +448,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload glow experiment QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/upload-artifact@v4
         with:
           name: balloon-burst-internal-qa-glow-experiment-apk
@@ -431,7 +456,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload tight aura V2 QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/upload-artifact@v4
         with:
           name: balloon-burst-internal-qa-tight-aura-v2-apk
@@ -439,7 +464,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload frame-pacing diagnostics QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/upload-artifact@v4
         with:
           name: balloon-burst-internal-qa-frame-pacing-apk
@@ -447,7 +472,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload frame-phase correlation QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/upload-artifact@v4
         with:
           name: balloon-burst-internal-qa-frame-phases-apk
@@ -455,7 +480,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload Android presentation QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/upload-artifact@v4
         with:
           name: balloon-burst-internal-qa-android-presentation-apk
@@ -463,7 +488,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload UI-build and navigation diagnostics QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/upload-artifact@v4
         with:
           name: balloon-burst-internal-qa-ui-build-apk
@@ -471,7 +496,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload frame-scheduler diagnostics QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/upload-artifact@v4
         with:
           name: balloon-burst-internal-qa-frame-scheduler-apk
@@ -479,7 +504,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload wall-clock correlation QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/upload-artifact@v4
         with:
           name: balloon-burst-internal-qa-wall-clock-apk
@@ -487,7 +512,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload framework frame-request QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/upload-artifact@v4
         with:
           name: balloon-burst-internal-qa-frame-request-apk
@@ -495,7 +520,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload native-to-Flutter handoff QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/upload-artifact@v4
         with:
           name: balloon-burst-internal-qa-native-handoff-apk
@@ -503,7 +528,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload clock-epoch integrity QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/upload-artifact@v4
         with:
           name: balloon-burst-internal-qa-clock-epoch-apk
@@ -511,7 +536,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload TJ-45O-A paint-cost QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/upload-artifact@v4
         with:
           name: balloon-burst-internal-qa-paint-cost-apk
@@ -519,7 +544,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload TJ-45N app-frame QA APK (NOT FOR RELEASE)
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/upload-artifact@v4
         with:
           name: balloon-burst-internal-qa-app-frame-apk
@@ -527,7 +552,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload internal QA APK
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/upload-artifact@v4
         with:
           name: balloon-burst-internal-qa-apk
