@@ -6,6 +6,8 @@ import 'package:balloon_burst/debug/debug_controller.dart';
 import 'package:balloon_burst/tj_engine/engine/tj_engine.dart';
 import 'package:balloon_burst/audio/audio_player.dart';
 import 'package:balloon_burst/screens/game_screen.dart';
+import 'package:balloon_burst/screens/game/render/game_canvas.dart';
+import 'package:balloon_burst/tj_engine/engine/run/models/run_state.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -530,6 +532,89 @@ void main() {
       expect(session.clock.isStopped, isTrue);
       expect(tester.takeException(), isNull);
       await expectStorageUnchanged();
+    });
+
+    testWidgets('mounted no-input gameplay matches across frame schedules',
+        (tester) async {
+      Future<List<Map<String, Object?>>> runSchedule(
+          List<int> frameMicroseconds) async {
+        expect(frameMicroseconds.fold<int>(0, (a, b) => a + b), 100000);
+        final session = await fresh();
+        final checkpoints = <Map<String, Object?>>[];
+        await tester.pumpWidget(benchmarkGame(session));
+        await tester.pump();
+        expectMountedSteps(session, 0);
+
+        for (var second = 1; second <= 4; second++) {
+          for (var block = 0; block < 10; block++) {
+            for (final us in frameMicroseconds) {
+              await tester.pump(Duration(microseconds: us));
+            }
+          }
+          expectMountedSteps(session, second * 60);
+          expect(session.clock.isStopped, isFalse);
+          final canvas = tester.widget<GameCanvas>(find.byType(GameCanvas));
+          final run = session.engine.runLifecycle.getSnapshot();
+          final spawner = session.spawner;
+          expect(run.state, RunState.running);
+          expect(run.pops, 0);
+          expect(run.misses, 0);
+          expect(run.escapes, 0);
+          if (second >= 2) {
+            expect(canvas.balloons, isNotEmpty,
+                reason: 'Equivalence must include actual spawned balloons');
+          }
+          // Capture values rather than the mutable list owned by GameScreen.
+          // Exclude wall timestamps, run IDs and renderer-only diagnostics.
+          checkpoints.add(<String, Object?>{
+            'steps': session.clock.completedSteps,
+            'engineElapsed': session.engine.difficulty.elapsed,
+            'difficultyLevel': session.engine.difficulty.level,
+            'gameplayUpdates': session.gameState.framesSinceStart,
+            'world': spawner.currentWorld,
+            'spawnInterval': spawner.spawnInterval,
+            'effectiveSpawnInterval': spawner.effectiveSpawnInterval,
+            'targetSpawnInterval': spawner.targetSpawnInterval,
+            'lastSpawnBatch': spawner.lastSpawnBatch,
+            'speedMultiplier': spawner.combinedSpeedMultiplier,
+            'totalPops': spawner.totalPops,
+            'score': run.score,
+            'misses': run.misses,
+            'escapes': run.escapes,
+            'accuracy': run.accuracy01,
+            'controllerAccuracy': canvas.recentAccuracy,
+            'balloons': [
+              for (final balloon in canvas.balloons)
+                [
+                  balloon.id,
+                  balloon.type.name,
+                  balloon.y,
+                  balloon.xOffset,
+                  balloon.baseXOffset,
+                  balloon.phase,
+                  balloon.age,
+                  balloon.isPopped,
+                  balloon.ribbonGroupId,
+                ],
+            ],
+          });
+        }
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        expect(session.clock.isStopped, isTrue);
+        expect(tester.takeException(), isNull);
+        await expectStorageUnchanged();
+        return checkpoints;
+      }
+
+      final fast = await runSchedule(List<int>.filled(10, 10000));
+      final slow = await runSchedule([50000, 50000]);
+      final irregular = await runSchedule([1000, 49000, 17000, 33000]);
+
+      expect(slow, equals(fast),
+          reason: '20 FPS schedule must match 100 FPS logical workload');
+      expect(irregular, equals(fast),
+          reason: 'Irregular frame grouping must not change simulation state');
     });
   }
 }
