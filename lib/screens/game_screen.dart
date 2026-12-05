@@ -179,6 +179,8 @@ class _GameScreenState extends State<GameScreen>
   DateTime? _resumeGraceUntil;
 
   late final AutoTapController _autoTapController;
+  static const int _benchmarkInputWarmupSteps =
+      2 * QaBenchmarkClock.stepsPerSecond;
 
   static const double baseRiseSpeed = 120.0;
   static const double balloonRadius = 16.0;
@@ -456,7 +458,17 @@ class _GameScreenState extends State<GameScreen>
     );
 
     _surge = WorldSurgePulse(vsync: this);
-    _autoTapController = AutoTapController();
+    final benchmarkMode = widget.benchmarkSession?.autoTapMode;
+    _autoTapController = benchmarkMode == null
+        ? AutoTapController()
+        : AutoTapController(
+            enabled: true,
+            mode: benchmarkMode,
+            benchmarkSeed: QaBenchmarkSession.autoTapSeed,
+          );
+    // Active workloads use logical warm-up instead of an animation callback.
+    // Passive benchmarks and ordinary gameplay retain the original intro.
+    if (benchmarkMode != null) _showIntro = false;
 
     _lastWalletBalance = widget.engine.wallet.balance;
     _walletPulse = AnimationController(
@@ -1282,7 +1294,7 @@ class _GameScreenState extends State<GameScreen>
     _controller.update(_balloons, dt);
 
     // Legacy QA auto-tap uses wall time and frame-sensitive input behavior.
-    // Never consume it in a benchmark; controlled input is wired separately.
+    // Never consume legacy settings in a benchmark.
     if (widget.benchmarkSession == null) {
       _autoTapController
         ..enabled = widget.gameState.autoTapEnabled
@@ -1295,6 +1307,30 @@ class _GameScreenState extends State<GameScreen>
         balloons: _balloons,
         onTapAt: _handleAutoTapAt,
       );
+    } else if (widget.benchmarkSession!.autoTapMode != null) {
+      final step = _benchmarkActiveStep!;
+      if (step >= _benchmarkInputWarmupSteps &&
+          !_isRunEnded &&
+          !_isGameplayFrozenByLifecycle &&
+          _canCountMisses &&
+          _lastSize.width > 0 &&
+          _lastSize.height > 0) {
+        // Exclude off-screen targets: a pop should exercise visible rendering.
+        final visible = _balloons.where((balloon) =>
+            !balloon.isPopped &&
+            balloon.y >= 0 &&
+            balloon.y <= _lastSize.height &&
+            balloon.xOffset >= -1 &&
+            balloon.xOffset <= 1).toList();
+        _autoTapController.update(
+          canTap: true,
+          lastSize: _lastSize,
+          balloons: visible,
+          onTapAt: _handleBenchmarkTapAt,
+          benchmarkElapsedMs: step * Duration.millisecondsPerSecond ~/
+              QaBenchmarkClock.stepsPerSecond,
+        );
+      }
     }
 
     final escapesNow =
@@ -1479,7 +1515,7 @@ class _GameScreenState extends State<GameScreen>
     _applyGameplayTap(details);
   }
 
-  /// Private entry point for a future session-owned input controller.
+  /// Private entry point for the explicitly configured benchmark controller.
   /// Only an opted-in, live benchmark may tap inside its logical step.
   void _handleBenchmarkTapAt(Offset localPosition) {
     final session = widget.benchmarkSession;
