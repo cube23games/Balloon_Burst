@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'package:balloon_burst/audio/audio_warmup.dart';
+import 'package:balloon_burst/debug/qa_benchmark_flags.dart';
 import 'package:balloon_burst/audio/audio_player.dart';
 import 'package:balloon_burst/tj_engine/engine/tj_engine.dart';
 import 'package:balloon_burst/screens/leaderboard_screen.dart';
@@ -422,6 +423,24 @@ class _StartScreenState extends State<StartScreen> {
                             ),
                           ),
                         ),
+                        if (QaBenchmarkFlags.enabled) ...[
+                          const SizedBox(height: 14),
+                          ElevatedButton(
+                            key: const ValueKey('qa-benchmark-entry'),
+                            style: _pillStyle(enabled: false),
+                            onPressed: null,
+                            child: const Text(
+                              'QA BENCHMARK — ENDLESS ARCADE',
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          const Text(
+                            'Integration pending — not playable yet',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: Colors.white70, fontSize: 12),
+                          ),
+                        ],
                         const SizedBox(height: 14),
                         TextButton(
                           onPressed: () {

@@ -1,0 +1,814 @@
+import 'package:balloon_burst/debug/qa_benchmark_flags.dart';
+import 'package:balloon_burst/debug/qa_benchmark_session.dart';
+import 'package:balloon_burst/game/game_state.dart';
+import 'package:balloon_burst/game/balloon_spawner.dart';
+import 'package:balloon_burst/debug/debug_controller.dart';
+import 'package:balloon_burst/tj_engine/engine/tj_engine.dart';
+import 'package:balloon_burst/audio/audio_player.dart';
+import 'package:balloon_burst/screens/game_screen.dart';
+import 'package:balloon_burst/screens/game/render/game_canvas.dart';
+import 'package:balloon_burst/screens/game/intro/carnival_intro_overlay.dart';
+import 'package:balloon_burst/gameplay/balloon.dart';
+import 'package:balloon_burst/tj_engine/engine/run/models/run_state.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'qa_benchmark_seeded_spawning_test.dart' show replay;
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const saved = <String, Object>{
+    'tj_wallet_balance_v1': 4720,
+    'tj_shield_pending_v1': true,
+    'tj_shield_active_v1': false,
+    'tj_audio_muted_v1': true,
+    'skyward.world1.stars.v1': 'sentinel-stars',
+    'unrelated_key': 42,
+  };
+  final sessions = <QaBenchmarkSession>[];
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues(saved);
+  });
+
+  tearDown(() {
+    for (final session in sessions) {
+      session.dispose();
+    }
+    sessions.clear();
+  });
+
+  Future<QaBenchmarkSession> fresh() async {
+    final session = await QaBenchmarkSession.create();
+    sessions.add(session);
+    return session;
+  }
+
+  Future<void> expectStorageUnchanged() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    expect({for (final key in prefs.getKeys()) key: prefs.get(key)}, saved);
+  }
+
+  if (!QaBenchmarkFlags.enabled) {
+    test('disabled build rejects session creation without storage changes',
+        () async {
+      await expectLater(
+        QaBenchmarkSession.create(),
+        throwsA(isA<StateError>().having(
+          (error) => error.message,
+          'message',
+          'QA benchmark is disabled in this build',
+        )),
+      );
+      await expectStorageUnchanged();
+    });
+  } else {
+    test('enabled session starts fresh with isolated persistence managers',
+        () async {
+      final session = await fresh();
+      expect(session.isDisposed, isFalse);
+      expect(session.engine.wallet.balance, 0);
+      expect(session.engine.shield.isPending, isFalse);
+      expect(session.engine.shield.isActive, isFalse);
+      expect(session.engine.isMuted, isFalse);
+      expect(session.engine.leaderboard.entries, isEmpty);
+      expect(session.engine.wallet.persistenceEnabled, isFalse);
+      expect(session.engine.shield.persistenceEnabled, isFalse);
+      expect(session.engine.dailyReward.persistenceEnabled, isFalse);
+      expect(session.engine.audio.persistenceEnabled, isFalse);
+      expect(session.engine.leaderboard.persistenceEnabled, isFalse);
+      expect(session.gameState.framesSinceStart, 0);
+      expect(session.gameState.debugLogs, isEmpty);
+      expect(session.spawner.totalPops, 0);
+      expect(session.debug.events, isEmpty);
+      expect(session.debug.frame, 0);
+      await expectStorageUnchanged();
+    });
+
+    test('sessions own distinct components from each other and normal play',
+        () async {
+      final normalEngine = TJEngine();
+      await normalEngine.loadAll();
+      final normalState = GameState();
+      final normalSpawner = BalloonSpawner();
+      final normalDebug = DebugController();
+      addTearDown(normalDebug.dispose);
+      final first = await fresh();
+      final second = await fresh();
+      expect(first.engine, isNot(same(second.engine)));
+      expect(first.gameState, isNot(same(second.gameState)));
+      expect(first.spawner, isNot(same(second.spawner)));
+      expect(first.debug, isNot(same(second.debug)));
+      expect(first.engine, isNot(same(normalEngine)));
+      expect(first.gameState, isNot(same(normalState)));
+      expect(first.spawner, isNot(same(normalSpawner)));
+      expect(first.debug, isNot(same(normalDebug)));
+      final normalLogs = normalState.debugLogs;
+      await first.engine.wallet.addCoins(100);
+      first.gameState.framesSinceStart = 42;
+      first.gameState.log('benchmark only');
+      first.spawner.totalPops = 12;
+      first.debug.tick(42);
+      first.debug.log('qa', 'benchmark only');
+      expect(second.engine.wallet.balance, 0);
+      expect(second.gameState.framesSinceStart, 0);
+      expect(second.gameState.debugLogs, isEmpty);
+      expect(second.spawner.totalPops, 0);
+      expect(second.debug.events, isEmpty);
+      expect(second.debug.frame, 0);
+      expect(normalEngine.wallet.balance, 4720);
+      expect(normalState.debugLogs, normalLogs);
+      expect(normalSpawner.totalPops, 0);
+      expect(normalDebug.events, isEmpty);
+      await expectStorageUnchanged();
+    });
+
+    test('session seed reproduces spawn traces without touching player storage',
+        () async {
+      final first = await fresh();
+      final second = await fresh();
+      final normalSpawner = BalloonSpawner();
+      expect(QaBenchmarkSession.spawnSeed, 45001);
+      expect(first.spawner.benchmarkSeed, 45001);
+      expect(second.spawner.benchmarkSeed, 45001);
+      expect(first.spawner, isNot(same(second.spawner)));
+      expect(normalSpawner.benchmarkSeed, isNull);
+
+      final a = replay(first.spawner, progress: true);
+      expect(second.spawner.totalPops, 0);
+      final b = replay(second.spawner, progress: true);
+      expect(a.events, equals(b.events));
+      expect(a.thresholds, equals(b.thresholds));
+      expect(a.events.map((event) => event[1]).toSet(),
+          equals({1, 2, 3, 4}));
+      await expectStorageUnchanged();
+
+      first.dispose();
+      second.dispose();
+      final reopened = await fresh();
+      expect(reopened.spawner.benchmarkSeed, 45001);
+      expect(reopened.spawner.totalPops, 0);
+      final c = replay(reopened.spawner, progress: true);
+      expect(c.events, equals(a.events));
+      expect(c.thresholds, equals(a.thresholds));
+      expect(normalSpawner.totalPops, 0);
+      expect(normalSpawner.benchmarkSeed, isNull);
+      reopened.dispose();
+      await expectStorageUnchanged();
+    });
+
+    void expectFreshClock(QaBenchmarkSession session) {
+      expect(session.clock.completedSteps, 0);
+      expect(session.clock.pendingSteps, 0);
+      expect(session.clock.elapsedMilliseconds, 0);
+      expect(session.clock.catchUpLimitHits, 0);
+      expect(session.clock.workloadValid, isTrue);
+    }
+
+    test('fresh sessions own distinct clocks with zero timing state', () async {
+      final first = await fresh();
+      final second = await fresh();
+      expect(first.clock, isNot(same(second.clock)));
+      expectFreshClock(first);
+      expectFreshClock(second);
+      expect(first.clock.advance(const Duration(microseconds: 16666),
+          (_, __) => fail('unexpected step')), 0);
+      expect(second.clock.advance(const Duration(microseconds: 1),
+          (_, __) => fail('shared fractional time')), 0);
+      expect(first.clock.advance(const Duration(microseconds: 1),
+          (_, index) => expect(index, 1)), 1);
+      expect(first.clock.completedSteps, 1);
+      expectFreshClock(second);
+      await expectStorageUnchanged();
+    });
+
+    test('session clock advancement overload and reset remain isolated',
+        () async {
+      final first = await fresh();
+      final second = await fresh();
+      expect(first.clock.advance(const Duration(milliseconds: 200),
+          (_, __) {}), 4);
+      expect(first.clock.pendingSteps, 8);
+      expect(first.clock.catchUpLimitHits, 1);
+      expect(first.clock.workloadValid, isFalse);
+      expectFreshClock(second);
+      final indices = <int>[];
+      expect(second.clock.advance(const Duration(milliseconds: 50),
+          (_, index) => indices.add(index)), 3);
+      expect(indices, [1, 2, 3]);
+      expect(second.clock.elapsedMilliseconds, 50);
+      expect(second.clock.workloadValid, isTrue);
+      expect(first.clock.pendingSteps, 8);
+      expect(first.clock.completedSteps, 4);
+      first.clock.reset();
+      expectFreshClock(first);
+      expect(second.clock.completedSteps, 3);
+      expect(second.clock.elapsedMilliseconds, 50);
+      expect(second.clock.pendingSteps, 0);
+      expect(second.clock.catchUpLimitHits, 0);
+      expect(second.clock.workloadValid, isTrue);
+      await expectStorageUnchanged();
+    });
+
+    test('a failed simulation callback cannot invalidate another session',
+        () async {
+      final first = await fresh();
+      final second = await fresh();
+      final failure = StateError('synthetic session callback failure');
+      expect(
+        () => first.clock.advance(const Duration(milliseconds: 50),
+            (_, index) {
+          if (index == 2) throw failure;
+        }),
+        throwsA(same(failure)),
+      );
+      expect(first.clock.completedSteps, 1);
+      expect(first.clock.pendingSteps, 2);
+      expect(first.clock.workloadValid, isFalse);
+      expect(() => first.clock.advance(Duration.zero, (_, __) {}),
+          throwsStateError);
+      expectFreshClock(second);
+      expect(second.clock.advance(const Duration(milliseconds: 50),
+          (_, __) {}), 3);
+      expect(second.clock.workloadValid, isTrue);
+      expect(first.clock.workloadValid, isFalse);
+      expect(first.clock.completedSteps, 1);
+      await expectStorageUnchanged();
+    });
+
+    test('closing and reopening sessions preserves independent clock boundaries',
+        () async {
+      final first = await fresh();
+      final second = await fresh();
+      first.clock.advance(const Duration(microseconds: 200001), (_, __) {});
+      second.clock.advance(const Duration(milliseconds: 60), (_, __) {});
+      expect(first.clock.workloadValid, isFalse);
+      expect(first.clock.pendingSteps, 8);
+      expect(second.clock.completedSteps, 3);
+      first.dispose();
+      expect(first.isDisposed, isTrue);
+      expect(second.isDisposed, isFalse);
+      expect(second.clock.advance(const Duration(milliseconds: 7),
+          (_, index) => expect(index, 4)), 1);
+      expect(second.clock.completedSteps, 4);
+      expect(second.clock.workloadValid, isTrue);
+      final reopened = await fresh();
+      expect(reopened.clock, isNot(same(first.clock)));
+      expect(reopened.clock, isNot(same(second.clock)));
+      expectFreshClock(reopened);
+      expect(reopened.clock.advance(const Duration(microseconds: 16666),
+          (_, __) => fail('inherited fractional time')), 0);
+      expect(reopened.clock.advance(const Duration(microseconds: 1),
+          (_, index) => expect(index, 1)), 1);
+      expect(reopened.clock.completedSteps, 1);
+      expect(second.clock.completedSteps, 4);
+      expect(second.clock.workloadValid, isTrue);
+      reopened.dispose();
+      expect(second.clock.advance(const Duration(milliseconds: 17),
+          (_, index) => expect(index, 5)), 1);
+      expect(second.clock.completedSteps, 5);
+      await expectStorageUnchanged();
+    });
+
+    test('disposing a session releases its notifier and is idempotent',
+        () async {
+      final session = await fresh();
+      var notifications = 0;
+      session.debug.addListener(() => notifications++);
+      session.debug.log('qa', 'before disposal');
+      expect(notifications, 1);
+      session.dispose();
+      expect(session.isDisposed, isTrue);
+      expect(() => session.debug.addListener(() {}), throwsFlutterError);
+      expect(session.dispose, returnsNormally);
+      await expectStorageUnchanged();
+    });
+
+    test('disposing one session leaves another usable and fresh reopen clean',
+        () async {
+      final first = await fresh();
+      final second = await fresh();
+      await first.engine.wallet.addCoins(100);
+      first.gameState.log('old evidence');
+      first.spawner.totalPops = 12;
+      first.debug.log('qa', 'old evidence');
+      first.dispose();
+      expect(second.isDisposed, isFalse);
+      var notifications = 0;
+      second.debug.addListener(() => notifications++);
+      second.debug.log('qa', 'still alive');
+      expect(notifications, 1);
+      await second.engine.wallet.addCoins(25);
+      final reopened = await fresh();
+      expect(reopened.isDisposed, isFalse);
+      expect(reopened.engine.wallet.balance, 0);
+      expect(reopened.gameState.debugLogs, isEmpty);
+      expect(reopened.spawner.totalPops, 0);
+      expect(reopened.debug.events, isEmpty);
+      expect(second.engine.wallet.balance, 25);
+      expect(second.debug.events.single.message, 'still alive');
+      await expectStorageUnchanged();
+    });
+
+    test('disposing a fresh session stops its clock without adding time',
+        () async {
+      final session = await fresh();
+      expect(session.clock.isStopped, isFalse);
+      session.dispose();
+      session.dispose();
+      expect(session.isDisposed, isTrue);
+      expect(session.clock.isStopped, isTrue);
+      expect(session.clock.advance(const Duration(seconds: 1),
+          (_, __) => fail('disposed session executed a step')), 0);
+      expectFreshClock(session);
+      await expectStorageUnchanged();
+    });
+
+    test('disposal preserves timing evidence and catch-up invalidity', () async {
+      final session = await fresh();
+      final clock = session.clock;
+      expect(clock.advance(const Duration(milliseconds: 200), (_, __) {}), 4);
+      session.dispose();
+      expect(clock.isStopped, isTrue);
+      for (final delta in [Duration.zero, const Duration(seconds: 1)]) {
+        expect(clock.advance(delta, (_, __) => fail('disposed clock advanced')),
+            0);
+      }
+      session.dispose();
+      expect(clock.completedSteps, 4);
+      expect(clock.elapsedMilliseconds, 66);
+      expect(clock.pendingSteps, 8);
+      expect(clock.catchUpLimitHits, 1);
+      expect(clock.workloadValid, isFalse);
+      await expectStorageUnchanged();
+    });
+
+    test('disposal during a step counts that step and stops the batch',
+        () async {
+      final session = await fresh();
+      final clock = session.clock;
+      final indices = <int>[];
+      expect(
+        clock.advance(const Duration(microseconds: 66667), (_, index) {
+          indices.add(index);
+          if (index == 2) session.dispose();
+        }),
+        2,
+      );
+      expect(indices, [1, 2]);
+      expect(session.isDisposed, isTrue);
+      expect(clock.isStopped, isTrue);
+      expect(clock.completedSteps, 2);
+      expect(clock.elapsedMilliseconds, 33);
+      expect(clock.pendingSteps, 2);
+      expect(clock.workloadValid, isTrue);
+      expect(clock.advance(Duration.zero, (_, __) => fail('unexpected step')),
+          0);
+      await expectStorageUnchanged();
+    });
+
+    test('disposal preserves a failed step and its non-retry contract', () async {
+      final session = await fresh();
+      final clock = session.clock;
+      final failure = StateError('synthetic disposal failure');
+      expect(
+        () => clock.advance(const Duration(milliseconds: 50), (_, index) {
+          if (index == 2) {
+            session.dispose();
+            throw failure;
+          }
+        }),
+        throwsA(same(failure)),
+      );
+      expect(session.isDisposed, isTrue);
+      expect(clock.isStopped, isTrue);
+      expect(clock.completedSteps, 1);
+      expect(clock.pendingSteps, 2);
+      expect(clock.elapsedMilliseconds, 16);
+      expect(clock.workloadValid, isFalse);
+      expect(() => clock.advance(Duration.zero, (_, __) {}), throwsStateError);
+      await expectStorageUnchanged();
+    });
+
+    test('disposing a session does not stop another or a fresh replacement',
+        () async {
+      final first = await fresh();
+      final second = await fresh();
+      first.clock.advance(const Duration(milliseconds: 50), (_, __) {});
+      second.clock.advance(const Duration(microseconds: 16666), (_, __) {});
+      first.dispose();
+      expect(first.clock.isStopped, isTrue);
+      expect(first.clock.completedSteps, 3);
+      expect(second.clock.isStopped, isFalse);
+      expect(second.clock.advance(const Duration(microseconds: 1),
+          (_, index) => expect(index, 1)), 1);
+      final reopened = await fresh();
+      expect(reopened.clock.isStopped, isFalse);
+      expectFreshClock(reopened);
+      expect(reopened.clock.advance(const Duration(microseconds: 16666),
+          (_, __) => fail('inherited fractional time')), 0);
+      expect(reopened.clock.advance(const Duration(microseconds: 1),
+          (_, index) => expect(index, 1)), 1);
+      expect(first.clock.completedSteps, 3);
+      expect(first.clock.isStopped, isTrue);
+      expect(second.clock.completedSteps, 1);
+      expect(second.clock.isStopped, isFalse);
+      await expectStorageUnchanged();
+    });
+
+    // Mount the real gameplay widget without enabling benchmark navigation.
+    Widget benchmarkGame(QaBenchmarkSession session, {bool enabled = true}) {
+      return MaterialApp(
+        home: TickerMode(
+          enabled: enabled,
+          child: GameScreen(
+            key: const ValueKey('mounted-benchmark-game'),
+            engine: session.engine,
+            gameState: session.gameState,
+            spawner: session.spawner,
+            benchmarkSession: session,
+            onRequestDebug: () {},
+            onMainMenu: () {},
+          ),
+        ),
+      );
+    }
+
+    void expectMountedSteps(QaBenchmarkSession session, int steps) {
+      expect(session.clock.completedSteps, steps);
+      expect(session.clock.elapsedMilliseconds, steps * 1000 ~/ 60);
+      expect(session.engine.difficulty.elapsed, closeTo(steps / 60, 1e-9));
+      expect(session.gameState.framesSinceStart, steps);
+      expect(session.clock.pendingSteps, 0);
+      expect(session.clock.catchUpLimitHits, 0);
+      expect(session.clock.workloadValid, isTrue);
+      expect(session.gameState.autoTapEnabled, isFalse);
+    }
+
+    testWidgets('mounted benchmark excludes repeated muted ticker intervals',
+        (tester) async {
+      final session = await fresh();
+      final audioBefore = AudioPlayerService.diagnosticSummary;
+      await tester.pumpWidget(benchmarkGame(session));
+      await tester.pump();
+      expectMountedSteps(session, 0);
+      await tester.pump(const Duration(milliseconds: 50));
+      expectMountedSteps(session, 3);
+
+      for (var cycle = 0; cycle < 2; cycle++) {
+        final before = 3 + cycle;
+        // Preserve sub-step time across the interruption, not the gap.
+        await tester.pump(const Duration(microseconds: 16666));
+        expectMountedSteps(session, before);
+        await tester.pumpWidget(benchmarkGame(session, enabled: false));
+        await tester.pump(const Duration(seconds: 5));
+        expectMountedSteps(session, before);
+        await tester.pumpWidget(benchmarkGame(session));
+        await tester.pump();
+        expectMountedSteps(session, before);
+        await tester.pump(const Duration(microseconds: 1));
+        expectMountedSteps(session, before + 1);
+      }
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(session.clock.isStopped, isTrue);
+      await tester.pump(const Duration(seconds: 1));
+      expectMountedSteps(session, 5);
+      expect(AudioPlayerService.diagnosticSummary, audioBefore);
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
+
+    testWidgets('initially muted benchmark starts with zero logical time',
+        (tester) async {
+      final session = await fresh();
+      await tester.pumpWidget(benchmarkGame(session, enabled: false));
+      await tester.pump(const Duration(seconds: 4));
+      expectMountedSteps(session, 0);
+      expect(session.clock.isStopped, isFalse);
+
+      await tester.pumpWidget(benchmarkGame(session));
+      await tester.pump();
+      expectMountedSteps(session, 0);
+      await tester.pump(const Duration(milliseconds: 50));
+      expectMountedSteps(session, 3);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(session.clock.isStopped, isTrue);
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
+
+    testWidgets('native pause and silent resume establish a fresh ticker epoch',
+        (tester) async {
+      final session = await fresh();
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      Future<void> nativeLifecycle(String method) async {
+        await messenger.handlePlatformMessage(
+          'com.cube23.balloonburst/lifecycle',
+          const StandardMethodCodec().encodeMethodCall(MethodCall(method)),
+          (_) {},
+        );
+      }
+
+      await tester.pumpWidget(benchmarkGame(session));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expectMountedSteps(session, 3);
+
+      await nativeLifecycle('nativePause');
+      await tester.pump(const Duration(seconds: 3));
+      expectMountedSteps(session, 3);
+      expect(session.clock.isStopped, isFalse);
+      await nativeLifecycle('nativeResumeSilent');
+      await tester.pump();
+      expectMountedSteps(session, 3);
+      await tester.pump(const Duration(milliseconds: 50));
+      expectMountedSteps(session, 6);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(session.clock.isStopped, isTrue);
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
+
+    testWidgets('mounted no-input gameplay matches across frame schedules',
+        (tester) async {
+      Future<List<Map<String, Object?>>> runSchedule(
+          List<int> frameMicroseconds) async {
+        expect(frameMicroseconds.fold<int>(0, (a, b) => a + b), 100000);
+        final session = await fresh();
+        final checkpoints = <Map<String, Object?>>[];
+        await tester.pumpWidget(benchmarkGame(session));
+        await tester.pump();
+        expectMountedSteps(session, 0);
+
+        for (var second = 1; second <= 4; second++) {
+          for (var block = 0; block < 10; block++) {
+            for (final us in frameMicroseconds) {
+              await tester.pump(Duration(microseconds: us));
+            }
+          }
+          expectMountedSteps(session, second * 60);
+          expect(session.clock.isStopped, isFalse);
+          final canvas = tester.widget<GameCanvas>(find.byType(GameCanvas));
+          final run = session.engine.runLifecycle.getSnapshot();
+          final spawner = session.spawner;
+          expect(run.state, RunState.running);
+          expect(run.pops, 0);
+          expect(run.misses, 0);
+          expect(run.escapes, 0);
+          if (second >= 2) {
+            expect(canvas.balloons, isNotEmpty,
+                reason: 'Equivalence must include actual spawned balloons');
+          }
+          // Capture values rather than the mutable list owned by GameScreen.
+          // Exclude wall timestamps, run IDs and renderer-only diagnostics.
+          checkpoints.add(<String, Object?>{
+            'steps': session.clock.completedSteps,
+            'engineElapsed': session.engine.difficulty.elapsed,
+            'difficultyLevel': session.engine.difficulty.level,
+            'gameplayUpdates': session.gameState.framesSinceStart,
+            'world': spawner.currentWorld,
+            'spawnInterval': spawner.spawnInterval,
+            'effectiveSpawnInterval': spawner.effectiveSpawnInterval,
+            'targetSpawnInterval': spawner.targetSpawnInterval,
+            'lastSpawnBatch': spawner.lastSpawnBatch,
+            'speedMultiplier': spawner.combinedSpeedMultiplier,
+            'totalPops': spawner.totalPops,
+            'score': run.score,
+            'misses': run.misses,
+            'escapes': run.escapes,
+            'accuracy': run.accuracy01,
+            'controllerAccuracy': canvas.recentAccuracy,
+            'balloons': [
+              for (final balloon in canvas.balloons)
+                [
+                  balloon.id,
+                  balloon.type.name,
+                  balloon.y,
+                  balloon.xOffset,
+                  balloon.baseXOffset,
+                  balloon.phase,
+                  balloon.age,
+                  balloon.isPopped,
+                  balloon.ribbonGroupId,
+                ],
+            ],
+          });
+        }
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        expect(session.clock.isStopped, isTrue);
+        expect(tester.takeException(), isNull);
+        await expectStorageUnchanged();
+        return checkpoints;
+      }
+
+      final fast = await runSchedule(List<int>.filled(10, 10000));
+      final slow = await runSchedule([50000, 50000]);
+      final irregular = await runSchedule([1000, 49000, 17000, 33000]);
+
+      expect(slow, equals(fast),
+          reason: '20 FPS schedule must match 100 FPS logical workload');
+      expect(irregular, equals(fast),
+          reason: 'Irregular frame grouping must not change simulation state');
+    });
+
+    for (final reason in [EndReason.victory, EndReason.escapeLimit]) {
+      testWidgets('mounted benchmark stops mid-batch on ${reason.name}',
+          (tester) async {
+        final session = await fresh();
+        final audioBefore = AudioPlayerService.diagnosticSummary;
+        await tester.pumpWidget(benchmarkGame(session));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expectMountedSteps(session, 3);
+        expect(session.engine.runLifecycle.state, RunState.running);
+
+        final canvas = tester.widget<GameCanvas>(find.byType(GameCanvas));
+        expect(canvas.balloons, isEmpty);
+        final victory = reason == EndReason.victory;
+        if (victory) {
+          // Deliberately stage the existing victory condition. Exercise the
+          // actual early-return path, not a synthetic clock callback.
+          session.spawner.totalPops = 500;
+        } else {
+          // At phase zero each standard balloon rises two pixels per step.
+          // Starting at -13, all three cross the -16 exit on step two,
+          // triggering the actual escape-limit path.
+          canvas.balloons.addAll([
+            for (var i = 0; i < 3; i++)
+              Balloon(id: 'qa-terminal-$i', y: -13, phase: 0),
+          ]);
+        }
+
+        // Four logical steps available. Victory occurs on the first;
+        // escape failure on the second. Neither may execute later steps.
+        await tester.pump(const Duration(microseconds: 66667));
+        final expectedSteps = victory ? 4 : 5;
+        final expectedUpdates = victory ? 3 : 5;
+        final expectedBacklog = victory ? 3 : 2;
+        final summary = session.engine.runLifecycle.latestSummary;
+        expect(summary, isNotNull);
+        expect(summary!.endReason, reason);
+        expect(summary.escapes, victory ? 0 : 3);
+        expect(session.engine.runLifecycle.state, RunState.ended);
+
+        void expectFrozen() {
+          expect(session.clock.isStopped, isTrue);
+          expect(session.clock.completedSteps, expectedSteps);
+          expect(session.clock.pendingSteps, expectedBacklog);
+          expect(session.clock.elapsedMilliseconds, expectedSteps * 1000 ~/ 60);
+          expect(session.clock.catchUpLimitHits, 0);
+          expect(session.clock.workloadValid, isTrue);
+          expect(session.engine.difficulty.elapsed,
+              closeTo(expectedSteps / 60, 1e-9));
+          // Legacy early victory skips the controller update. An escape
+          // terminal step completes that update before stopping the clock.
+          expect(session.gameState.framesSinceStart, expectedUpdates);
+          expect(session.engine.runLifecycle.latestSummary, same(summary));
+          expect(session.engine.wallet.balance, 0);
+          expect(session.engine.lastRunReward, isNull);
+          expect(session.engine.leaderboard.entries, isEmpty);
+        }
+
+        expectFrozen();
+        expect(tester.widget<GameCanvas>(find.byType(GameCanvas)).balloons,
+            isEmpty);
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.pump(const Duration(milliseconds: 200));
+        expectFrozen();
+        await tester.pumpWidget(const SizedBox.shrink());
+        // Drain the existing results overlay's delayed callbacks after
+        // unmount. They must not restart simulation or credit rewards.
+        await tester.pump(const Duration(seconds: 2));
+        expectFrozen();
+        expect(AudioPlayerService.diagnosticSummary, audioBefore);
+        expect(tester.takeException(), isNull);
+        await expectStorageUnchanged();
+      });
+    }
+
+    testWidgets('mounted benchmark ignores manual hit and miss attempts',
+        (tester) async {
+      final session = await fresh();
+      final audioBefore = AudioPlayerService.diagnosticSummary;
+      await tester.pumpWidget(benchmarkGame(session));
+      await tester.pump();
+      // Finish the real intro and allow the seeded spawner to produce
+      // balloons, so the ordinary input eligibility gates are open.
+      for (var i = 0; i < 50; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expectMountedSteps(session, 150);
+      expect(find.byType(CarnivalIntroOverlay), findsNothing);
+      final finder = find.byType(GameCanvas);
+      final canvas = tester.widget<GameCanvas>(finder);
+      expect(canvas.balloons.any((balloon) => !balloon.isPopped), isTrue);
+      final size = tester.getSize(finder);
+      final origin = tester.getTopLeft(finder);
+      final target = Offset(size.width / 2, size.height / 2);
+      // Stage an unambiguous on-screen target, then test both real gestures
+      // and the exposed gameplay callback without advancing logical time.
+      canvas.balloons
+        ..clear()
+        ..add(Balloon(id: 'qa-manual-hit', y: target.dy));
+      await tester.pump();
+      expect(session.engine.input.consumeTap(), isFalse);
+      final mountedCanvas = tester.widget<GameCanvas>(finder);
+      await tester.tapAt(origin + target);
+      await tester.tapAt(origin + const Offset(25, 250));
+      mountedCanvas.onTapDown(TapDownDetails(
+        localPosition: target,
+        globalPosition: origin + target,
+      ));
+      await tester.pump();
+
+      expectMountedSteps(session, 150);
+      final run = session.engine.runLifecycle.getSnapshot();
+      expect(run.state, RunState.running);
+      expect(run.pops, 0);
+      expect(run.misses, 0);
+      expect(run.score, 0);
+      expect(run.streak, 0);
+      expect(session.spawner.totalPops, 0);
+      expect(session.spawner.recentHits, 0);
+      expect(session.spawner.recentMisses, 0);
+      expect(session.engine.input.consumeTap(), isFalse);
+      final after = tester.widget<GameCanvas>(finder);
+      expect(after.balloons.single.id, 'qa-manual-hit');
+      expect(after.balloons.single.isPopped, isFalse);
+      expect(after.particles, isEmpty);
+      expect(after.shockwaves, isEmpty);
+      expect(after.missPopups, isEmpty);
+      expect(after.scoreBursts, isEmpty);
+      expect(session.engine.wallet.balance, 0);
+      expect(AudioPlayerService.diagnosticSummary, audioBefore);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(session.clock.isStopped, isTrue);
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
+
+    testWidgets('mounted benchmark ignores legacy auto-tap settings and hides controls',
+        (tester) async {
+      final session = await fresh();
+      final audioBefore = AudioPlayerService.diagnosticSummary;
+      // Deliberately inject legacy QA settings; they are not authorization
+      // to activate a controlled benchmark workload.
+      session.gameState.autoTapEnabled = true;
+      await tester.pumpWidget(benchmarkGame(session));
+      await tester.pump();
+      for (var i = 0; i < 50; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.byType(CarnivalIntroOverlay), findsNothing);
+      final finder = find.byType(GameCanvas);
+      expect(tester.widget<GameCanvas>(finder).balloons, isNotEmpty);
+      await tester.tap(find.byTooltip('Show debug HUD'));
+      await tester.pump();
+      expect(tester.widget<GameCanvas>(finder).showHud, isTrue);
+      expect(find.text('AUTO: ON'), findsNothing);
+      expect(find.text('AUTO: OFF'), findsNothing);
+      expect(find.text('MODE: CLEAN'), findsNothing);
+      expect(find.text('MODE: HUMAN'), findsNothing);
+      expect(find.text('MODE: FAIL'), findsNothing);
+
+      for (var mode = 0; mode < 3; mode++) {
+        session.gameState.autoTapModeIndex = mode;
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        final run = session.engine.runLifecycle.getSnapshot();
+        expect(run.state, RunState.running);
+        expect(run.pops, 0);
+        expect(run.misses, 0);
+        expect(run.escapes, 0);
+        expect(run.score, 0);
+        expect(session.spawner.totalPops, 0);
+        expect(session.engine.input.consumeTap(), isFalse);
+        expect(tester.widget<GameCanvas>(finder).balloons, isNotEmpty);
+        expect(tester.widget<GameCanvas>(finder).balloons.every(
+            (balloon) => !balloon.isPopped), isTrue);
+        expect(session.clock.completedSteps, 180 + mode * 30);
+        expect(session.clock.workloadValid, isTrue);
+      }
+      expect(session.gameState.framesSinceStart, 240);
+      expect(session.engine.difficulty.elapsed, closeTo(4.0, 1e-9));
+      expect(session.clock.pendingSteps, 0);
+      expect(session.engine.wallet.balance, 0);
+      expect(AudioPlayerService.diagnosticSummary, audioBefore);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(session.clock.isStopped, isTrue);
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
+  }
+}
