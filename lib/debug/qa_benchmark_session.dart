@@ -67,6 +67,31 @@ class QaBenchmarkSession {
     }
   }
 
+  /// Serialize the bounded clock history without exposing live mutable data.
+  static Map<String, Object?> _catchUpEventFields(
+      QaBenchmarkCatchUpEvent event) => Map<String, Object?>.unmodifiable({
+        'hitIndex': event.hitIndex,
+        'completedStepsBefore': event.completedStepsBefore,
+        'activeDeltaMicros': event.activeDeltaMicros,
+        'pendingUnitsBeforeDelta': event.pendingUnitsBeforeDelta,
+        'pendingUnitsAfterDelta': event.pendingUnitsAfterDelta,
+        'dueSteps': event.dueSteps,
+      });
+
+  Map<String, Object?> _catchUpEvidence() {
+    final events = clock.catchUpEvents;
+    final peak = clock.peakCatchUpEvent;
+    return Map<String, Object?>.unmodifiable({
+      'unitsPerStep': Duration.microsecondsPerSecond,
+      'retentionLimit': QaBenchmarkClock.maxRetainedCatchUpEvents,
+      'totalHits': clock.catchUpLimitHits,
+      'omittedEvents': clock.omittedCatchUpEvents,
+      'events': List<Map<String, Object?>>.unmodifiable(
+          events.map(_catchUpEventFields)),
+      'peakEvent': peak == null ? null : _catchUpEventFields(peak),
+    });
+  }
+
   /// A versioned, immutable evidence snapshot. Capture on the UI isolate,
   /// preferably after the clock stops and before leaving the QA route.
   /// Optional diagnostics are null when their collectors are unavailable.
@@ -122,6 +147,9 @@ class QaBenchmarkSession {
       }),
       'diagnostics': Map<String, Object?>.unmodifiable({
         'performanceHitches': gameState.perfHitchCount,
+        // Always present in new reports, including zero-hit workloads.
+        // Older schema-1 reports may lack this additive diagnostic.
+        'catchUpOverload': _catchUpEvidence(),
         'paintCost': gameState.qaPaintCostStats?.reportFields,
         'frameGaps': gameState.qaFrameGapStats?.reportFields,
         'flutterFrameTiming': gameState.qaFlutterFrameTimingStats?.reportFields,
