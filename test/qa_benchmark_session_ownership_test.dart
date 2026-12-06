@@ -701,6 +701,102 @@ void main() {
       expect(session.clock.workloadValid, isTrue);
     }
 
+    test('benchmark sessions own independent frame timing trackers', () async {
+      final first = await QaBenchmarkSession.create(
+          autoTapMode: AutoTapMode.clean, targetSteps: 2);
+      sessions.add(first);
+      final second = await fresh();
+      final a = first.frameOwnership;
+      final b = second.frameOwnership;
+      expect(a, isNot(same(b)));
+      final empty = a.reportFields;
+      expect(b.reportFields, equals(empty));
+      expect(a.isSealed, isFalse);
+      expect(a.isFrozen, isFalse);
+      expect(a.pendingCount, 0);
+
+      // Distinct synthetic timestamps represent separate gameplay frames.
+      expect(a.registerFrame(100000), isTrue);
+      expect(a.registerFrame(116667), isTrue);
+      expect(b.reportFields, equals(empty));
+      expect(b.registerFrame(200000), isTrue);
+      expect(b.acceptTiming(100000), isFalse);
+      expect(a.acceptTiming(200000), isFalse);
+      expect(a.acceptTiming(100000), isTrue);
+      expect(a.pendingCount, 1);
+      expect(b.pendingCount, 1);
+
+      // Simulation completion alone does not freeze timing receipt.
+      first.clock.advance(const Duration(milliseconds: 50), (_, __) {});
+      expect(first.clock.targetReached, isTrue);
+      expect(a.isFrozen, isFalse);
+      a.seal();
+      expect(a.acceptTiming(116667), isTrue);
+      expect(a.reportFields['matchedAfterSeal'], 1);
+      expect(a.reportFields['allRegisteredMatched'], isTrue);
+      expect(b.isSealed, isFalse);
+      expect(b.acceptTiming(200000), isTrue);
+      expect(b.reportFields['matchedAfterSeal'], 0);
+      expect(second.clock.completedSteps, 0);
+      expect(second.clock.isStopped, isFalse);
+      expect(empty['registeredFrames'], 0);
+      await expectStorageUnchanged();
+    });
+
+    test('benchmark disposal freezes frame ownership and fresh reopen stays clean',
+        () async {
+      final first = await fresh();
+      final other = await fresh();
+      final tracker = first.frameOwnership;
+      final initial = tracker.reportFields;
+      expect(tracker.registerFrame(100000), isTrue);
+      expect(tracker.registerFrame(116667), isTrue);
+      expect(tracker.registerFrame(133334), isTrue);
+      expect(tracker.acceptTiming(100000), isTrue);
+      tracker.seal();
+      expect(tracker.acceptTiming(116667), isTrue);
+      expect(other.frameOwnership.registerFrame(200000), isTrue);
+      final otherBefore = other.frameOwnership.reportFields;
+      final before = tracker.reportFields;
+
+      first.dispose();
+      final frozen = tracker.reportFields;
+      expect(first.isDisposed, isTrue);
+      expect(first.clock.isStopped, isTrue);
+      expect(tracker.isSealed, isTrue);
+      expect(tracker.isFrozen, isTrue);
+      expect(frozen, equals({
+        ...before,
+        'receiptFrozen': true,
+      }));
+      expect(frozen['pendingFrames'], 1);
+      expect(frozen['matchedFrames'], 2);
+      expect(frozen['matchedAfterSeal'], 1);
+      expect(frozen['allRegisteredMatched'], isFalse);
+      expect(tracker.acceptTiming(133334), isFalse);
+      expect(tracker.acceptTiming(999999), isFalse);
+      expect(tracker.registerFrame(150001), isFalse);
+      first.dispose();
+      expect(tracker.reportFields, equals(frozen));
+      expect(before['receiptFrozen'], isFalse);
+      expect(() => frozen['pendingFrames'] = 0, throwsUnsupportedError);
+
+      final reopened = await fresh();
+      expect(reopened.frameOwnership, isNot(same(tracker)));
+      expect(reopened.frameOwnership, isNot(same(other.frameOwnership)));
+      expect(reopened.frameOwnership.reportFields, equals(initial));
+      expect(reopened.frameOwnership.acceptTiming(133334), isFalse);
+      expect(reopened.frameOwnership.registerFrame(300000), isTrue);
+      expect(reopened.frameOwnership.acceptTiming(300000), isTrue);
+      expect(reopened.frameOwnership.reportFields['matchedFrames'], 1);
+      expect(other.frameOwnership.reportFields, equals(otherBefore));
+      expect(other.frameOwnership.acceptTiming(200000), isTrue);
+      expect(other.frameOwnership.isFrozen, isFalse);
+      expect(other.clock.isStopped, isFalse);
+      expect(tracker.reportFields, equals(frozen));
+      await expectStorageUnchanged();
+    });
+
     test('fresh sessions own distinct clocks with zero timing state', () async {
       final first = await fresh();
       final second = await fresh();
