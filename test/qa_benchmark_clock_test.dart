@@ -7,6 +7,160 @@ void main() {
   late QaBenchmarkClock clock;
   setUp(() => clock = QaBenchmarkClock());
 
+  test('catch-up evidence records exact fractional backlog before execution', () {
+    expect(clock.catchUpEvents, isEmpty);
+    expect(clock.peakCatchUpEvent, isNull);
+    expect(clock.omittedCatchUpEvents, 0);
+    expect(clock.advance(const Duration(microseconds: 16666), ignoreStep), 0);
+    expect(clock.advance(const Duration(microseconds: 66667), ignoreStep), 4);
+    expect(clock.catchUpEvents, isEmpty);
+    // The first batch left 999980 units. One microsecond crosses a step,
+    // but the later long delta must preserve the remaining 40 units.
+    expect(clock.advance(const Duration(microseconds: 1), ignoreStep), 1);
+    expect(clock.advance(const Duration(microseconds: 100001), (_, index) {
+      final event = clock.catchUpEvents.single;
+      expect(event.hitIndex, 1);
+      expect(event.completedStepsBefore, 5);
+      expect(event.activeDeltaMicros, 100001);
+      expect(event.pendingUnitsBeforeDelta, 40);
+      expect(event.pendingUnitsAfterDelta, 6000100);
+      expect(event.dueSteps, 6);
+      expect(index, greaterThan(5));
+      expect(clock.workloadValid, isFalse);
+    }), 4);
+    expect(clock.completedSteps, 9);
+    expect(clock.pendingSteps, 2);
+    expect(clock.catchUpLimitHits, 1);
+    expect(clock.peakCatchUpEvent, same(clock.catchUpEvents.single));
+    expect(clock.omittedCatchUpEvents, 0);
+  });
+
+  test('catch-up evidence distinguishes incoming delay from retained backlog', () {
+    expect(clock.advance(const Duration(milliseconds: 200), ignoreStep), 4);
+    final firstSnapshot = clock.catchUpEvents;
+    expect(clock.advance(Duration.zero, ignoreStep), 4);
+    expect(clock.advance(Duration.zero, ignoreStep), 4);
+    final events = clock.catchUpEvents;
+    expect(events.length, 2);
+    expect(firstSnapshot.length, 1);
+    expect(events.first.activeDeltaMicros, 200000);
+    expect(events.first.pendingUnitsBeforeDelta, 0);
+    expect(events.first.pendingUnitsAfterDelta, 12000000);
+    expect(events.first.completedStepsBefore, 0);
+    expect(events.last.hitIndex, 2);
+    expect(events.last.activeDeltaMicros, 0);
+    expect(events.last.pendingUnitsBeforeDelta, 8000000);
+    expect(events.last.pendingUnitsAfterDelta, 8000000);
+    expect(events.last.completedStepsBefore, 4);
+    expect(events.last.dueSteps, 8);
+    expect(clock.peakCatchUpEvent, same(events.first));
+    expect(clock.pendingSteps, 0);
+    expect(clock.completedSteps, 12);
+    expect(clock.workloadValid, isFalse);
+    expect(() => events.clear(), throwsUnsupportedError);
+    expect(() => events.add(events.first), throwsUnsupportedError);
+  });
+
+  test('catch-up evidence retains earliest events and later peak with exact counts', () {
+    const capacity = QaBenchmarkClock.maxRetainedCatchUpEvents;
+    expect(capacity, 16);
+    // Each isolated 100 ms delay creates six due steps. Drain the
+    // remaining two before the next delay to create exact peak ties.
+    for (var i = 0; i < capacity + 3; i++) {
+      expect(clock.advance(const Duration(milliseconds: 100), ignoreStep), 4);
+      expect(clock.advance(Duration.zero, ignoreStep), 2);
+    }
+    final firstEvents = clock.catchUpEvents;
+    final firstPeak = clock.peakCatchUpEvent!;
+    expect(firstEvents.length, capacity);
+    expect(firstEvents.map((event) => event.hitIndex),
+        List.generate(capacity, (i) => i + 1));
+    expect(firstPeak, same(firstEvents.first));
+    expect(clock.catchUpLimitHits, capacity + 3);
+    expect(clock.omittedCatchUpEvents, 3);
+    // A fractional increase is a new peak even when whole due steps tie.
+    expect(clock.advance(const Duration(microseconds: 100001), ignoreStep), 4);
+    final laterPeak = clock.peakCatchUpEvent!;
+    expect(laterPeak.hitIndex, capacity + 4);
+    expect(laterPeak.completedStepsBefore, (capacity + 3) * 6);
+    expect(laterPeak.pendingUnitsBeforeDelta, 0);
+    expect(laterPeak.pendingUnitsAfterDelta, 6000060);
+    expect(laterPeak.dueSteps, firstPeak.dueSteps);
+    expect(clock.catchUpEvents, equals(firstEvents));
+    expect(clock.omittedCatchUpEvents, 4);
+    expect(clock.catchUpLimitHits, capacity + 4);
+    expect(clock.advance(Duration.zero, ignoreStep), 2);
+    expect(clock.pendingSteps, 0);
+    expect(clock.workloadValid, isFalse);
+    expect(firstPeak.pendingUnitsAfterDelta, 6000000);
+    expect(clock.peakCatchUpEvent, same(laterPeak));
+  });
+
+  test('catch-up evidence survives endpoint stop and rejects later deltas', () {
+    final c = QaBenchmarkClock(targetSteps: 2);
+    expect(c.advance(const Duration(milliseconds: 100), ignoreStep), 2);
+    final events = c.catchUpEvents;
+    expect(events.single.completedStepsBefore, 0);
+    expect(events.single.dueSteps, 6);
+    expect(c.targetReached, isTrue);
+    expect(c.workloadValid, isFalse);
+    expect(c.pendingSteps, 4);
+    c.stop();
+    expect(c.advance(const Duration(seconds: 1), ignoreStep), 0);
+    expect(c.catchUpLimitHits, 1);
+    expect(c.catchUpEvents, equals(events));
+    expect(c.peakCatchUpEvent, same(events.single));
+  });
+
+  test('catch-up evidence survives failed callback without fabricating hits', () {
+    expect(() => clock.advance(const Duration(milliseconds: 100), (_, index) {
+      if (index == 2) throw StateError('staged overloaded callback failure');
+    }), throwsStateError);
+    final event = clock.catchUpEvents.single;
+    expect(event.completedStepsBefore, 0);
+    expect(event.dueSteps, 6);
+    expect(clock.completedSteps, 1);
+    expect(clock.pendingSteps, 5);
+    expect(clock.workloadValid, isFalse);
+    expect(() => clock.advance(Duration.zero, ignoreStep), throwsStateError);
+    expect(clock.catchUpLimitHits, 1);
+    expect(clock.peakCatchUpEvent, same(event));
+
+    final other = QaBenchmarkClock();
+    expect(() => other.advance(const Duration(milliseconds: 20),
+        (_, __) => throw StateError('failure without overload')), throwsStateError);
+    expect(other.workloadValid, isFalse);
+    expect(other.catchUpLimitHits, 0);
+    expect(other.catchUpEvents, isEmpty);
+    expect(other.peakCatchUpEvent, isNull);
+  });
+
+  test('catch-up evidence reset is isolated and preserves old snapshots', () {
+    final c = QaBenchmarkClock(targetSteps: 2);
+    c.advance(const Duration(milliseconds: 100), ignoreStep);
+    clock.advance(const Duration(milliseconds: 200), ignoreStep);
+    final saved = c.catchUpEvents;
+    final savedPeak = c.peakCatchUpEvent;
+    final otherPeak = clock.peakCatchUpEvent;
+    c.reset();
+    expect(c.targetSteps, 2);
+    expect(c.catchUpEvents, isEmpty);
+    expect(c.peakCatchUpEvent, isNull);
+    expect(c.omittedCatchUpEvents, 0);
+    expect(c.catchUpLimitHits, 0);
+    expect(c.workloadValid, isTrue);
+    expect(c.isStopped, isFalse);
+    expect(saved.single.activeDeltaMicros, 100000);
+    expect(savedPeak, same(saved.single));
+    expect(clock.peakCatchUpEvent, same(otherPeak));
+    expect(clock.catchUpLimitHits, 1);
+    c.advance(const Duration(milliseconds: 200), ignoreStep);
+    expect(c.catchUpEvents.single.hitIndex, 1);
+    expect(c.peakCatchUpEvent!.activeDeltaMicros, 200000);
+    expect(c.peakCatchUpEvent, isNot(same(savedPeak)));
+    expect(saved.single.activeDeltaMicros, 100000);
+  });
+
   test('exact target rejects zero and negative configuration', () {
     expect(() => QaBenchmarkClock(targetSteps: 0), throwsArgumentError);
     expect(() => QaBenchmarkClock(targetSteps: -1), throwsArgumentError);
