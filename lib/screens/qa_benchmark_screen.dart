@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -18,10 +19,17 @@ class QaBenchmarkScreen extends StatefulWidget {
   /// Null retains the existing open-ended, manually captured workload.
   final int? targetSteps;
 
+  /// Opt-in during staged integration. The menu will enable this after
+  /// the drain lifecycle and report behavior have passed regression tests.
+  final bool enableTimingDrain;
+
+  static const Duration timingDrainDuration = Duration(milliseconds: 1500);
+
   const QaBenchmarkScreen({
     super.key,
     this.autoTapMode,
     this.targetSteps,
+    this.enableTimingDrain = false,
   });
 
   @override
@@ -34,6 +42,7 @@ class _QaBenchmarkScreenState extends State<QaBenchmarkScreen> {
   bool _closing = false;
   String? _reportJson;
   bool _copyingReport = false;
+  Timer? _drainTimer;
 
   @override
   void initState() {
@@ -75,15 +84,19 @@ class _QaBenchmarkScreenState extends State<QaBenchmarkScreen> {
   void didUpdateWidget(covariant QaBenchmarkScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.autoTapMode != widget.autoTapMode ||
-        oldWidget.targetSteps != widget.targetSteps) {
+        oldWidget.targetSteps != widget.targetSteps ||
+        oldWidget.enableTimingDrain != widget.enableTimingDrain) {
       throw StateError('Benchmark configuration requires a new route');
     }
   }
 
   void _beginClosing() {
     _closing = true;
+    _drainTimer?.cancel();
+    _drainTimer = null;
     // Stop immediately, rather than during the outgoing route animation.
     _session?.clock.stop();
+    _session?.frameOwnership.freeze();
   }
 
   void _finish() {
@@ -95,7 +108,8 @@ class _QaBenchmarkScreenState extends State<QaBenchmarkScreen> {
   void _captureReport() {
     final session = _session;
     if (!mounted || _closing || session == null || session.isDisposed ||
-        _reportJson != null || ModalRoute.of(context)?.isCurrent != true) return;
+        _reportJson != null || _drainTimer != null ||
+        ModalRoute.of(context)?.isCurrent != true) return;
 
     // Stop first. Capture before unmounting the gameplay/diagnostic owners.
     // An operator stop is not a natural game-over or successful benchmark.
@@ -110,8 +124,44 @@ class _QaBenchmarkScreenState extends State<QaBenchmarkScreen> {
       ...session.captureEvidence(),
       'captureReason': captureReason,
     };
-    final json = const JsonEncoder.withIndent('  ').convert(report);
-    setState(() => _reportJson = json);
+    // Capture legacy measurements at the original stop boundary. Never
+    // re-read them after the drain: UI activity may change paint counters.
+    session.frameOwnership.seal();
+    if (!widget.enableTimingDrain) {
+      session.frameOwnership.freeze();
+      final json = const JsonEncoder.withIndent('  ').convert(report);
+      setState(() => _reportJson = json);
+      return;
+    }
+
+    // Keep GameScreen mounted so its existing timing callback can receive
+    // outstanding owned frames. Use one fixed receipt window, with no
+    // polling, extra simulation steps or completeness guarantee.
+    setState(() {
+      _drainTimer = Timer(QaBenchmarkScreen.timingDrainDuration, () {
+        if (!mounted || _closing || !identical(_session, session) ||
+            session.isDisposed || _reportJson != null) return;
+        session.frameOwnership.freeze();
+        final frozenReport = <String, Object?>{
+          ...report,
+          'diagnostics': <String, Object?>{
+            ...report['diagnostics']! as Map<String, Object?>,
+            'frameOwnership': <String, Object?>{
+              ...session.frameOwnership.reportFields,
+              'receiptPolicy': 'fixedWindowAfterStop',
+              'configuredDrainMilliseconds':
+                  QaBenchmarkScreen.timingDrainDuration.inMilliseconds,
+              'legacyTimingScope': 'receiptCutoffAtStop',
+            },
+          },
+        };
+        final json = const JsonEncoder.withIndent('  ').convert(frozenReport);
+        setState(() {
+          _drainTimer = null;
+          _reportJson = json;
+        });
+      });
+    });
   }
 
   void _onBenchmarkCompleted(QaBenchmarkSession session) {
@@ -236,12 +286,33 @@ class _QaBenchmarkScreenState extends State<QaBenchmarkScreen> {
                     child: Center(
                       child: ElevatedButton(
                         key: const ValueKey('qa-benchmark-stop-report'),
-                        onPressed: _captureReport,
+                        onPressed: _drainTimer == null ? _captureReport : null,
                         child: const Text('STOP & REPORT'),
                       ),
                     ),
                   ),
                 ),
+                // Block gameplay and duplicate report actions during the
+                // drain without removing the timing callback owner.
+                if (_drainTimer != null)
+                  const Positioned.fill(
+                    child: AbsorbPointer(
+                      child: ColoredBox(
+                        color: Color(0xAA000000),
+                        child: Center(
+                          child: Material(
+                            color: Colors.transparent,
+                            child: Text(
+                              'COLLECTING FRAME TIMINGS…',
+                              key: ValueKey('qa-benchmark-timing-drain'),
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: Colors.white),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
               ],
             )
           : Scaffold(
