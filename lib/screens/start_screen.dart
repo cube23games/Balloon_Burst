@@ -1,11 +1,25 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'package:balloon_burst/audio/audio_warmup.dart';
 import 'package:balloon_burst/debug/qa_benchmark_flags.dart';
+import 'package:balloon_burst/debug/auto_tap/auto_tap_controller.dart';
+import 'package:balloon_burst/screens/qa_benchmark_screen.dart';
 import 'package:balloon_burst/audio/audio_player.dart';
 import 'package:balloon_burst/tj_engine/engine/tj_engine.dart';
 import 'package:balloon_burst/screens/leaderboard_screen.dart';
+
+enum _BenchmarkWorkload {
+  passive(null, 'PASSIVE — No input'),
+  clean(AutoTapMode.clean, 'CLEAN — Precise taps'),
+  human(AutoTapMode.human, 'HUMAN — Seeded variation'),
+  fail(AutoTapMode.fail, 'FAIL — Seeded imperfect input');
+
+  const _BenchmarkWorkload(this.mode, this.label);
+  final AutoTapMode? mode;
+  final String label;
+}
 
 class StartScreen extends StatefulWidget {
   final VoidCallback onStart;
@@ -26,6 +40,7 @@ class StartScreen extends StatefulWidget {
 class _StartScreenState extends State<StartScreen> {
   Timer? _tick;
   bool _showPurchaseFlash = false;
+  bool _navigationBusy = false;
 
   @override
   void initState() {
@@ -43,15 +58,74 @@ class _StartScreenState extends State<StartScreen> {
     super.dispose();
   }
 
-  Future<void> _handleStart() async {
-    await AudioWarmup.warmUp();
-    widget.onStart();
+  bool _beginNavigation() {
+    if (!mounted || _navigationBusy ||
+        ModalRoute.of(context)?.isCurrent != true) return false;
+    setState(() => _navigationBusy = true);
+    return true;
   }
 
-  Future<void> _handleSkyward() async {
-    await AudioWarmup.warmUp();
+  void _endNavigation() {
     if (!mounted) return;
-    widget.onSkyward();
+    setState(() => _navigationBusy = false);
+  }
+
+  Future<void> _handleStart() => _startOrdinaryGame(widget.onStart);
+
+  Future<void> _handleSkyward() => _startOrdinaryGame(widget.onSkyward);
+
+  Future<void> _startOrdinaryGame(VoidCallback start) async {
+    if (!_beginNavigation()) return;
+    try {
+      await AudioWarmup.warmUp();
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      start();
+    } finally {
+      _endNavigation();
+    }
+  }
+
+  Future<void> _handleBenchmark() async {
+    if (!QaBenchmarkFlags.enabled || !_beginNavigation()) return;
+    try {
+      final navigator = Navigator.of(context);
+      final picker = DialogRoute<_BenchmarkWorkload>(
+        context: context,
+        builder: (dialogContext) => SimpleDialog(
+          title: const Text('QA benchmark workload'),
+          children: [
+            for (final workload in _BenchmarkWorkload.values)
+              SimpleDialogOption(
+                key: ValueKey('qa-benchmark-mode-${workload.name}'),
+                onPressed: workload.mode == null ||
+                        kDebugMode || kEnableQaAutoTap
+                    ? () => Navigator.of(dialogContext).pop(workload)
+                    : null,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Text(workload.label),
+                ),
+              ),
+          ],
+        ),
+      );
+      final workload = await navigator.push(picker);
+      await picker.completed;
+      if (workload == null || !mounted ||
+          ModalRoute.of(context)?.isCurrent != true) return;
+      if (workload.mode != null && !kDebugMode && !kEnableQaAutoTap) return;
+
+      // Do not warm up shared player audio for an isolated QA run.
+      final route = MaterialPageRoute<void>(
+        builder: (_) => QaBenchmarkScreen(autoTapMode: workload.mode),
+      );
+      await navigator.push(route);
+      // The pop result arrives before the outgoing animation completes.
+      // Keep the menu locked until the route has released its gameplay hooks.
+      await route.completed;
+    } finally {
+      _endNavigation();
+    }
   }
 
   Future<void> _claimReward() async {
@@ -404,7 +478,7 @@ class _StartScreenState extends State<StartScreen> {
                         const SizedBox(height: 28),
                         ElevatedButton(
                           style: _pillStyle(enabled: true, primary: true),
-                          onPressed: _handleSkyward,
+                          onPressed: _navigationBusy ? null : _handleSkyward,
                           child: const Text(
                             'SKYWARD JOURNEY',
                             style: TextStyle(fontWeight: FontWeight.w900, fontSize: 18),
@@ -413,7 +487,7 @@ class _StartScreenState extends State<StartScreen> {
                         const SizedBox(height: 14),
                         ElevatedButton(
                           style: _pillStyle(enabled: true),
-                          onPressed: _handleStart,
+                          onPressed: _navigationBusy ? null : _handleStart,
                           child: const Text(
                             'ENDLESS ARCADE',
                             style: TextStyle(
@@ -427,8 +501,8 @@ class _StartScreenState extends State<StartScreen> {
                           const SizedBox(height: 14),
                           ElevatedButton(
                             key: const ValueKey('qa-benchmark-entry'),
-                            style: _pillStyle(enabled: false),
-                            onPressed: null,
+                            style: _pillStyle(enabled: !_navigationBusy),
+                            onPressed: _navigationBusy ? null : _handleBenchmark,
                             child: const Text(
                               'QA BENCHMARK — ENDLESS ARCADE',
                               textAlign: TextAlign.center,
@@ -436,14 +510,16 @@ class _StartScreenState extends State<StartScreen> {
                           ),
                           const SizedBox(height: 6),
                           const Text(
-                            'Integration pending — not playable yet',
+                            'Isolated QA run — no player rewards or progress',
                             textAlign: TextAlign.center,
                             style: TextStyle(color: Colors.white70, fontSize: 12),
                           ),
                         ],
                         const SizedBox(height: 14),
                         TextButton(
-                          onPressed: () {
+                          onPressed: _navigationBusy ? null : () {
+                            if (_navigationBusy ||
+                                ModalRoute.of(context)?.isCurrent != true) return;
                             Navigator.push(
                               context,
                               MaterialPageRoute(
