@@ -106,6 +106,7 @@ void main() {
       await tester.pumpWidget(menuHost(engine,
           onStart: () {}, onSkyward: () {}));
       expect(benchmarkEntry, findsNothing);
+      expect(find.byKey(const ValueKey('qa-benchmark-duration')), findsNothing);
       expect(find.text('ENDLESS ARCADE'), findsOneWidget);
       expect(find.text('SKYWARD JOURNEY'), findsOneWidget);
       expect(find.byType(GameScreen), findsNothing);
@@ -905,6 +906,7 @@ void main() {
         final game = tester.widget<GameScreen>(find.byType(GameScreen));
         final session = game.benchmarkSession!;
         expect(session.autoTapMode, mode);
+        expect(session.clock.targetSteps, isNull);
         expect(session.engine, isNot(same(engine)));
         expect(session.clock.completedSteps, greaterThan(0));
         expect(session.clock.workloadValid, isTrue);
@@ -953,6 +955,181 @@ void main() {
       expect(ordinaryStarts, 0);
       await tester.pumpWidget(const SizedBox.shrink());
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('main menu duration presets launch exact isolated session targets',
+        (tester) async {
+      final engine = TJEngine();
+      await engine.loadAll();
+      final audioBefore = AudioPlayerService.diagnosticSummary;
+      var ordinaryStarts = 0;
+      await tester.pumpWidget(menuHost(engine,
+          onStart: () => ordinaryStarts++,
+          onSkyward: () => ordinaryStarts++));
+      final duration = find.byKey(const ValueKey('qa-benchmark-duration'));
+      final ordinary = find.widgetWithText(ElevatedButton, 'ENDLESS ARCADE');
+      final staleStart = tester.widget<ElevatedButton>(ordinary).onPressed!;
+      final staleSkyward = tester.widget<ElevatedButton>(
+          find.widgetWithText(ElevatedButton, 'SKYWARD JOURNEY')).onPressed!;
+      final opened = <QaBenchmarkSession>[];
+      final cases = <(String, int?, AutoTapMode?)>[
+        ('10 logical seconds', 600, null),
+        ('20 logical seconds', 1200, AutoTapMode.clean),
+        ('30 logical seconds', 1800, AutoTapMode.human),
+        ('60 logical seconds', 3600, AutoTapMode.fail),
+        ('Manual stop', null, AutoTapMode.clean),
+      ];
+      for (final (label, target, mode) in cases) {
+        await tester.ensureVisible(benchmarkEntry);
+        await tester.pump();
+        final launch = tester.widget<ElevatedButton>(benchmarkEntry).onPressed!;
+        await tester.tap(benchmarkEntry);
+        await tester.pumpAndSettle();
+        expect(find.byType(SimpleDialog), findsOneWidget);
+        expect(duration, findsOneWidget);
+        final dropdown = tester.widget<DropdownButton>(duration);
+        final manual = dropdown.items!.first.value;
+        expect(dropdown.value, manual);
+        expect(dropdown.items!.length, 5);
+
+        // Exercise the actual dropdown route, not just its change handler.
+        // Explicitly switch back to manual in the final experiment.
+        if (target == null) {
+          await tester.tap(duration);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('10 logical seconds').last);
+          await tester.pumpAndSettle();
+          expect(tester.widget<DropdownButton>(duration).value, isNot(manual));
+        }
+        await tester.tap(duration);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(label).last);
+        await tester.pumpAndSettle();
+        final selected = tester.widget<DropdownButton>(duration);
+        final expected = selected.items!.singleWhere(
+            (item) => (item.child as Text).data == label).value;
+        expect(selected.value, expected);
+        launch();
+        staleStart();
+        staleSkyward();
+        expect(ordinaryStarts, 0);
+        expect(find.byType(GameScreen), findsNothing);
+
+        final option = find.byKey(ValueKey(
+            'qa-benchmark-mode-${mode?.name ?? 'passive'}'));
+        await tester.ensureVisible(option);
+        await tester.tap(option);
+        await pumpRouteEntrance(tester);
+        await pumpRouteEntrance(tester);
+        final route = tester.widget<QaBenchmarkScreen>(
+            find.byType(QaBenchmarkScreen));
+        final session = tester.widget<GameScreen>(find.byType(GameScreen))
+            .benchmarkSession!;
+        expect(route.targetSteps, target);
+        expect(session.autoTapMode, mode);
+        expect(session.clock.targetSteps, target);
+        expect(session.clock.targetReached, isFalse);
+        expect(session.clock.isStopped, isFalse);
+        expect(session.clock.workloadValid, isTrue);
+        expect(session.clock.completedSteps, greaterThan(0));
+        expect(session.engine, isNot(same(engine)));
+        final clock = section(session.captureEvidence(), 'clock');
+        expect(clock.containsKey('targetSteps'), target != null);
+        expect(clock['targetSteps'], target);
+        for (final previous in opened) {
+          expect(previous.isDisposed, isTrue);
+          expect(session.clock, isNot(same(previous.clock)));
+        }
+        opened.add(session);
+        final steps = session.clock.completedSteps;
+        await tester.binding.handlePopRoute();
+        expect(session.clock.isStopped, isTrue);
+        launch();
+        staleStart();
+        staleSkyward();
+        await tester.pumpAndSettle();
+        expect(session.clock.completedSteps, steps);
+        expect(session.isDisposed, isTrue);
+        expect(find.byType(QaBenchmarkScreen), findsNothing);
+        expect(find.byType(SimpleDialog), findsNothing);
+        expect(tester.widget<ElevatedButton>(benchmarkEntry).onPressed,
+            isNotNull);
+        expect(tester.widget<ElevatedButton>(ordinary).onPressed, isNotNull);
+        expect(engine.wallet.balance, 4720);
+        expect(session.engine.wallet.balance, 0);
+        expect(AudioPlayerService.diagnosticSummary, audioBefore);
+        await expectStorageUnchanged();
+      }
+      expect(opened.length, 5);
+      expect(ordinaryStarts, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('main menu duration cancellation resets selection and unlocks',
+        (tester) async {
+      final engine = TJEngine();
+      await engine.loadAll();
+      final audioBefore = AudioPlayerService.diagnosticSummary;
+      var ordinaryStarts = 0;
+      await tester.pumpWidget(menuHost(engine,
+          onStart: () => ordinaryStarts++,
+          onSkyward: () => ordinaryStarts++));
+      final duration = find.byKey(const ValueKey('qa-benchmark-duration'));
+      await tester.ensureVisible(benchmarkEntry);
+      await tester.pump();
+      final launch = tester.widget<ElevatedButton>(benchmarkEntry).onPressed!;
+      final staleStart = tester.widget<ElevatedButton>(
+          find.widgetWithText(ElevatedButton, 'ENDLESS ARCADE')).onPressed!;
+      await tester.tap(benchmarkEntry);
+      await tester.pumpAndSettle();
+      final manual = tester.widget<DropdownButton>(duration).value;
+      // Back closes the dropdown only; the workload dialog stays locked.
+      await tester.tap(duration);
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      launch();
+      staleStart();
+      await tester.pumpAndSettle();
+      expect(find.byType(SimpleDialog), findsOneWidget);
+      expect(tester.widget<DropdownButton>(duration).value, manual);
+      expect(find.byType(GameScreen), findsNothing);
+
+      await tester.tap(duration);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('30 logical seconds').last);
+      await tester.pumpAndSettle();
+      expect(tester.widget<DropdownButton>(duration).value, isNot(manual));
+      await tester.binding.handlePopRoute();
+      launch();
+      staleStart();
+      await tester.pumpAndSettle();
+      expect(find.byType(SimpleDialog), findsNothing);
+      expect(find.byType(QaBenchmarkScreen), findsNothing);
+      expect(tester.widget<ElevatedButton>(benchmarkEntry).onPressed,
+          isNotNull);
+
+      await tester.tap(benchmarkEntry);
+      await tester.pumpAndSettle();
+      expect(tester.widget<DropdownButton>(duration).value, manual);
+      final clean = find.byKey(const ValueKey('qa-benchmark-mode-clean'));
+      await tester.ensureVisible(clean);
+      await tester.tap(clean);
+      await pumpRouteEntrance(tester);
+      await pumpRouteEntrance(tester);
+      final session = tester.widget<GameScreen>(find.byType(GameScreen))
+          .benchmarkSession!;
+      expect(session.clock.targetSteps, isNull);
+      expect(session.autoTapMode, AutoTapMode.clean);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(session.isDisposed, isTrue);
+      expect(ordinaryStarts, 0);
+      expect(engine.wallet.balance, 4720);
+      expect(AudioPlayerService.diagnosticSummary, audioBefore);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
     });
 
     testWidgets('benchmark route back stops immediately and re-entry is fresh',
