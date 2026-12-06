@@ -1464,6 +1464,8 @@ void main() {
         final session = game.benchmarkSession!;
         expect(session.autoTapMode, mode);
         expect(session.clock.targetSteps, isNull);
+        expect(tester.widget<QaBenchmarkScreen>(
+            find.byType(QaBenchmarkScreen)).enableTimingDrain, isTrue);
         expect(session.engine, isNot(same(engine)));
         expect(session.clock.completedSteps, greaterThan(0));
         expect(session.clock.workloadValid, isTrue);
@@ -1583,6 +1585,7 @@ void main() {
         final session = tester.widget<GameScreen>(find.byType(GameScreen))
             .benchmarkSession!;
         expect(route.targetSteps, target);
+        expect(route.enableTimingDrain, isTrue);
         expect(session.autoTapMode, mode);
         expect(session.clock.targetSteps, target);
         expect(session.clock.targetReached, isFalse);
@@ -1678,12 +1681,124 @@ void main() {
           .benchmarkSession!;
       expect(session.clock.targetSteps, isNull);
       expect(session.autoTapMode, AutoTapMode.clean);
+      expect(tester.widget<QaBenchmarkScreen>(
+          find.byType(QaBenchmarkScreen)).enableTimingDrain, isTrue);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(session.isDisposed, isTrue);
       expect(ordinaryStarts, 0);
       expect(engine.wallet.balance, 4720);
       expect(AudioPlayerService.diagnosticSummary, audioBefore);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
+
+    testWidgets('main menu benchmark drains timing receipts before reporting and unlocks safely',
+        (tester) async {
+      final engine = TJEngine();
+      await engine.loadAll();
+      final audioBefore = AudioPlayerService.diagnosticSummary;
+      var ordinaryStarts = 0;
+      await tester.pumpWidget(menuHost(engine,
+          onStart: () => ordinaryStarts++,
+          onSkyward: () => ordinaryStarts++));
+      final ordinary = find.widgetWithText(ElevatedButton, 'ENDLESS ARCADE');
+      final staleStart = tester.widget<ElevatedButton>(ordinary).onPressed!;
+      final staleSkyward = tester.widget<ElevatedButton>(
+          find.widgetWithText(ElevatedButton, 'SKYWARD JOURNEY')).onPressed!;
+      await tester.ensureVisible(benchmarkEntry);
+      await tester.pump();
+      final launch = tester.widget<ElevatedButton>(benchmarkEntry).onPressed!;
+      await tester.tap(benchmarkEntry);
+      await tester.pumpAndSettle();
+      final option = find.byKey(const ValueKey('qa-benchmark-mode-passive'));
+      await tester.ensureVisible(option);
+      await tester.tap(option);
+      await pumpRouteEntrance(tester);
+      await pumpRouteEntrance(tester);
+      final route = tester.widget<QaBenchmarkScreen>(
+          find.byType(QaBenchmarkScreen));
+      expect(route.enableTimingDrain, isTrue);
+      final session = tester.widget<GameScreen>(find.byType(GameScreen))
+          .benchmarkSession!;
+      final tracker = session.frameOwnership;
+      expect(session.clock.targetSteps, isNull);
+      expect(session.clock.isStopped, isFalse);
+      expect(session.clock.workloadValid, isTrue);
+      await tester.pump(const Duration(milliseconds: 20));
+      final stamp = tester.binding.currentSystemFrameTimeStamp.inMicroseconds;
+      final timing = timing_fixture.frame(
+          number: 1, wait: 1000, build: 2000, queue: 1000,
+          raster: 18000, start: stamp);
+      final reportTimings = tester.platformDispatcher.onReportTimings!;
+      final stop = find.byKey(const ValueKey('qa-benchmark-stop-report'));
+      final drain = find.byKey(const ValueKey('qa-benchmark-timing-drain'));
+      final finder = find.byKey(const ValueKey('qa-benchmark-report-json'));
+      final staleStop = tester.widget<ElevatedButton>(stop).onPressed!;
+      final before = session.captureEvidence();
+      final steps = session.clock.completedSteps;
+      final matchedBefore = tracker.reportFields['matchedAfterSeal'] as int;
+      await tester.tap(stop);
+      expect(session.clock.isStopped, isTrue);
+      expect(tracker.isSealed, isTrue);
+      await tester.pump();
+      expect(drain, findsOneWidget);
+      expect(finder, findsNothing);
+      expect(find.byType(GameScreen), findsOneWidget);
+      launch();
+      staleStart();
+      staleSkyward();
+      staleStop();
+      reportTimings([timing]);
+      expect(tracker.reportFields['matchedAfterSeal'], matchedBefore + 1);
+      await tester.pump(const Duration(milliseconds: 1499));
+      expect(drain, findsOneWidget);
+      expect(finder, findsNothing);
+      expect(session.clock.completedSteps, steps);
+      expect(ordinaryStarts, 0);
+      expect(find.byType(SimpleDialog), findsNothing);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(drain, findsNothing);
+      expect(find.byType(GameScreen), findsNothing);
+      expect(tracker.isFrozen, isTrue);
+      final frozen = tracker.reportFields;
+      final json = tester.widget<SelectableText>(finder).data!;
+      expect(jsonDecode(json), equals({
+        ...before,
+        'clock': {...section(before, 'clock'), 'stopped': true},
+        'captureReason': 'operatorStopped',
+        'diagnostics': {
+          ...section(before, 'diagnostics'),
+          'frameOwnership': {
+            ...frozen,
+            'receiptPolicy': 'fixedWindowAfterStop',
+            'configuredDrainMilliseconds': 1500,
+            'legacyTimingScope': 'receiptCutoffAtStop',
+          },
+        },
+      }));
+      launch();
+      staleStart();
+      staleSkyward();
+      staleStop();
+      await tester.pump();
+      expect(tester.widget<SelectableText>(finder).data, json);
+      expect(ordinaryStarts, 0);
+      expect(find.byType(SimpleDialog), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('qa-benchmark-report-finish')));
+      await tester.pumpAndSettle();
+      expect(session.isDisposed, isTrue);
+      expect(session.clock.completedSteps, steps);
+      expect(tracker.reportFields, equals(frozen));
+      expect(find.byType(QaBenchmarkScreen), findsNothing);
+      expect(tester.widget<ElevatedButton>(benchmarkEntry).onPressed, isNotNull);
+      expect(tester.widget<ElevatedButton>(ordinary).onPressed, isNotNull);
+      expect(engine.wallet.balance, 4720);
+      expect(session.engine.wallet.balance, 0);
+      expect(AudioPlayerService.diagnosticSummary, audioBefore);
+      expect(ordinaryStarts, 0);
       await tester.pumpWidget(const SizedBox.shrink());
       expect(tester.takeException(), isNull);
       await expectStorageUnchanged();
