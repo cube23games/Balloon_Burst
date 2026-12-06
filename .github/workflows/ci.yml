@@ -56,6 +56,45 @@ jobs:
       - name: Verify enabled benchmark session ownership
         run: flutter test --dart-define=TJ45O_BENCHMARK=true test/qa_benchmark_session_ownership_test.dart
 
+      - name: Verify embedded benchmark provenance configurations
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Deliberately synthetic identifiers. Never borrow the runner's
+          # real build identity for a test fixture.
+          commit=0123456789abcdef0123456789abcdef01234567
+          for fixture in complete partial malformed badCommit wrongVariant; do
+            fixture_commit="$commit"
+            run_id=123
+            variant=qa-benchmark
+            case "$fixture" in
+              complete) run_id=9007199254740993 ;;
+              partial) ;;
+              malformed) run_id=0123 ;;
+              badCommit) fixture_commit=not-a-commit ;;
+              wrongVariant) variant=qa ;;
+              *) exit 1 ;;
+            esac
+            args=(
+              --dart-define=TJ45O_BENCHMARK=true
+              "--dart-define=TJ45O_TEST_PROVENANCE_CASE=$fixture"
+              "--dart-define=TJ45O_BUILD_COMMIT=$fixture_commit"
+              --dart-define=TJ45O_BUILD_RUN_NUMBER=213
+              "--dart-define=TJ45O_BUILD_VARIANT=$variant"
+            )
+            if [[ "$fixture" != partial ]]; then
+              args+=(
+                "--dart-define=TJ45O_BUILD_RUN_ID=$run_id"
+                --dart-define=TJ45O_BUILD_RUN_ATTEMPT=2
+              )
+            fi
+            echo "=== Benchmark provenance fixture: $fixture ==="
+            flutter test "${args[@]}" \
+              --plain-name 'benchmark build provenance matches compile-time fixture' \
+              test/qa_benchmark_session_ownership_test.dart
+            echo "PASS: benchmark provenance fixture $fixture"
+          done
+
       - name: Report CI verification profile
         run: |
           set -euo pipefail
