@@ -4,11 +4,11 @@
 set -euo pipefail
 
 if [[ $# -ne 1 ]]; then
-  echo "Usage: bash tools/build_apk_with_network_retry.sh public|qa|qa-glow|qa-aura-v2|qa-frame-diag|qa-frame-phases|qa-android-presentation|qa-ui-build|qa-frame-scheduler|qa-wall-clock|qa-frame-request|qa-native-handoff|qa-clock-epoch|qa-app-frame|qa-paint-cost" >&2
+  echo "Usage: bash tools/build_apk_with_network_retry.sh public|qa|qa-glow|qa-aura-v2|qa-frame-diag|qa-frame-phases|qa-android-presentation|qa-ui-build|qa-frame-scheduler|qa-wall-clock|qa-frame-request|qa-native-handoff|qa-clock-epoch|qa-app-frame|qa-paint-cost|qa-benchmark" >&2
   exit 64
 fi
-if [[ "$1" != public && "$1" != qa && "$1" != qa-glow && "$1" != qa-aura-v2 && "$1" != qa-frame-diag && "$1" != qa-frame-phases && "$1" != qa-android-presentation && "$1" != qa-ui-build && "$1" != qa-frame-scheduler && "$1" != qa-wall-clock && "$1" != qa-frame-request && "$1" != qa-native-handoff && "$1" != qa-clock-epoch && "$1" != qa-app-frame && "$1" != qa-paint-cost ]]; then
-  echo "Usage: bash tools/build_apk_with_network_retry.sh public|qa|qa-glow|qa-aura-v2|qa-frame-diag|qa-frame-phases|qa-android-presentation|qa-ui-build|qa-frame-scheduler|qa-wall-clock|qa-frame-request|qa-native-handoff|qa-clock-epoch|qa-app-frame|qa-paint-cost" >&2
+if [[ "$1" != public && "$1" != qa && "$1" != qa-glow && "$1" != qa-aura-v2 && "$1" != qa-frame-diag && "$1" != qa-frame-phases && "$1" != qa-android-presentation && "$1" != qa-ui-build && "$1" != qa-frame-scheduler && "$1" != qa-wall-clock && "$1" != qa-frame-request && "$1" != qa-native-handoff && "$1" != qa-clock-epoch && "$1" != qa-app-frame && "$1" != qa-paint-cost && "$1" != qa-benchmark ]]; then
+  echo "Usage: bash tools/build_apk_with_network_retry.sh public|qa|qa-glow|qa-aura-v2|qa-frame-diag|qa-frame-phases|qa-android-presentation|qa-ui-build|qa-frame-scheduler|qa-wall-clock|qa-frame-request|qa-native-handoff|qa-clock-epoch|qa-app-frame|qa-paint-cost|qa-benchmark" >&2
   exit 64
 fi
 
@@ -57,6 +57,21 @@ if [[ "$mode" == qa-app-frame ]]; then
 fi
 if [[ "$mode" == qa-paint-cost ]]; then
   command+=(--dart-define=TJ45O_PAINT_COST=true)
+fi
+
+# Dedicated controlled benchmark: keep ordinary QA modes unchanged.
+# Retain the tight-aura V2 renderer used by the current investigation.
+# Enable frame/update timing and sampled paint costs, not the expensive
+# scheduler, wall-clock, handoff or app-frame breadcrumb probes.
+if [[ "$mode" == qa-benchmark ]]; then
+  command+=(
+    --dart-define=ENABLE_QA_AUTOTAP=true
+    --dart-define=TJ45O_BENCHMARK=true
+    --dart-define=TJ45B_GLOW_AURA_V2=true
+    --dart-define=TJ45D_FRAME_DIAG=true
+    --dart-define=TJ45E_FRAME_PHASES=true
+    --dart-define=TJ45O_PAINT_COST=true
+  )
 fi
 
 # Avoid logging keystore passwords: Flutter receives them only through the
