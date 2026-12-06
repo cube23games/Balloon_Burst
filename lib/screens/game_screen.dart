@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:math';
-import 'dart:ui' show FrameTiming;
+import 'dart:ui' show FramePhase, FrameTiming;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -234,6 +234,20 @@ class _GameScreenState extends State<GameScreen>
   /// These counters are independent of game ticker callback-gap counters.
   void _onFlutterTimings(List<FrameTiming> timings) {
     final stats = _qaFlutterTimings;
+    final benchmark = widget.benchmarkSession;
+    // Parallel ownership diagnostic only: compare the raw scheduler
+    // timestamp with the engine's vsyncStart. Do not filter the legacy
+    // timing aggregates until the device's timestamp agreement is verified.
+    // Receipt can be delayed across pause or logical completion.
+    if (stats != null && benchmark != null && mounted &&
+        !benchmark.isDisposed) {
+      final ownership = benchmark.frameOwnership;
+      if (benchmark.clock.isStopped) ownership.seal();
+      for (final timing in timings) {
+        ownership.acceptTiming(
+            timing.timestampInMicroseconds(FramePhase.vsyncStart));
+      }
+    }
     // Do not accept timing batches delivered after bounded completion.
     // Late delivery can include pre-end frames; this is a receipt cutoff,
     // not a claim that all submitted raster frames have completed.
@@ -836,6 +850,7 @@ class _GameScreenState extends State<GameScreen>
     }
     if (_isRunEnded) {
       benchmark?.clock.stop();
+      benchmark?.frameOwnership.seal();
       _syncQaRunEvidence();
       if (_finishBoundedBenchmark()) return;
       _lastTime = elapsed;
@@ -862,6 +877,16 @@ class _GameScreenState extends State<GameScreen>
       _lastTime = Duration.zero;
       if (mounted) setState(() {});
       return;
+    }
+
+    // One registration per active benchmark ticker callback, including
+    // baseline/zero-step callbacks and the final gameplay frame. This is
+    // an observation, not proof of engine submission or presentation.
+    // Paused, muted, grace and already-stopped callbacks are excluded.
+    if (benchmark != null && _qaFlutterTimings != null &&
+        !benchmark.clock.isStopped) {
+      benchmark.frameOwnership.registerFrame(
+          SchedulerBinding.instance.currentSystemFrameTimeStamp.inMicroseconds);
     }
 
     final rawDt = (_lastTime == Duration.zero)
@@ -948,6 +973,9 @@ class _GameScreenState extends State<GameScreen>
     final continueFrame = benchmark == null
         ? _updateGameplayStep(dt)
         : _advanceBenchmarkGameplay(benchmark, elapsed);
+    if (benchmark != null && benchmark.clock.isStopped) {
+      benchmark.frameOwnership.seal();
+    }
     if (!continueFrame) {
       if (_finishBoundedBenchmark()) return;
       if (mounted) setState(() {});
@@ -985,6 +1013,7 @@ class _GameScreenState extends State<GameScreen>
         !session.clock.isStopped || session.isDisposed) return false;
     if (_benchmarkCompletionScheduled) return true;
     _benchmarkCompletionScheduled = true;
+    session.frameOwnership.seal();
     _ticker.stop();
     _syncQaRunEvidence();
     if (mounted) setState(() {});
@@ -1984,6 +2013,7 @@ class _GameScreenState extends State<GameScreen>
   @override
   void dispose() {
     widget.benchmarkSession?.clock.stop();
+    widget.benchmarkSession?.frameOwnership.freeze();
     if (_qaFlutterTimings != null) {
       WidgetsBinding.instance.removeTimingsCallback(_onFlutterTimings);
     }
