@@ -2,6 +2,7 @@ import 'package:balloon_burst/debug/auto_tap/auto_tap_controller.dart';
 import 'package:balloon_burst/debug/qa_benchmark_flags.dart';
 import 'package:balloon_burst/debug/qa_benchmark_session.dart';
 import 'package:balloon_burst/game/game_state.dart';
+import 'package:balloon_burst/game/end/run_end_overlay.dart';
 import 'package:balloon_burst/game/balloon_spawner.dart';
 import 'package:balloon_burst/debug/debug_controller.dart';
 import 'package:balloon_burst/tj_engine/engine/tj_engine.dart';
@@ -423,7 +424,11 @@ void main() {
     });
 
     // Mount the real gameplay widget without enabling benchmark navigation.
-    Widget benchmarkGame(QaBenchmarkSession session, {bool enabled = true}) {
+    Widget benchmarkGame(
+      QaBenchmarkSession session, {
+      bool enabled = true,
+      VoidCallback? onMainMenu,
+    }) {
       return MaterialApp(
         home: TickerMode(
           enabled: enabled,
@@ -434,7 +439,7 @@ void main() {
             spawner: session.spawner,
             benchmarkSession: session,
             onRequestDebug: () {},
-            onMainMenu: () {},
+            onMainMenu: onMainMenu ?? () {},
           ),
         ),
       );
@@ -627,8 +632,13 @@ void main() {
           (tester) async {
         final session = await fresh();
         final audioBefore = AudioPlayerService.diagnosticSummary;
-        await tester.pumpWidget(benchmarkGame(session));
+        var exits = 0;
+        final finish = find.byKey(const ValueKey('qa-benchmark-finish'));
+        await tester.pumpWidget(benchmarkGame(session,
+            onMainMenu: () { exits++; }));
         await tester.pump();
+        expect(finish, findsNothing);
+        expect(exits, 0);
         await tester.pump(const Duration(milliseconds: 50));
         expectMountedSteps(session, 3);
         expect(session.engine.runLifecycle.state, RunState.running);
@@ -686,10 +696,23 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
         await tester.pump(const Duration(milliseconds: 200));
         expectFrozen();
+        expect(find.byType(RunEndOverlay), findsNothing);
+        expect(find.text('QA BENCHMARK ENDED'), findsOneWidget);
+        expect(find.text(reason.name), findsOneWidget);
+        expect(find.text('REPLAY'), findsNothing);
+        expect(find.text('REVIVE (50 Coins)'), findsNothing);
+        expect(find.text('VIEW LEADERBOARD'), findsNothing);
+        expect(find.byKey(const ValueKey('endless-main-menu')), findsNothing);
+        expect(finish, findsOneWidget);
+        expect(exits, 0);
+        await tester.tap(finish);
+        await tester.pump();
+        expect(exits, 1);
+        expectFrozen();
         await tester.pumpWidget(const SizedBox.shrink());
-        // Drain the existing results overlay's delayed callbacks after
-        // unmount. They must not restart simulation or credit rewards.
+        // Verify the completed run stays frozen after its owner unmounts.
         await tester.pump(const Duration(seconds: 2));
+        expect(exits, 1);
         expectFrozen();
         expect(AudioPlayerService.diagnosticSummary, audioBefore);
         expect(tester.takeException(), isNull);
