@@ -1210,6 +1210,118 @@ void main() {
       await expectStorageUnchanged();
     });
 
+    for (final pausedAtStop in [false, true]) {
+      testWidgets(
+          'operator stop freezes active diagnostics and admits late owned timings '
+          '(paused=$pausedAtStop)', (tester) async {
+        final session = await fresh();
+        final tracker = session.frameOwnership;
+        final audioBefore = AudioPlayerService.diagnosticSummary;
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        Future<void> nativeLifecycle(String method) async {
+          await messenger.handlePlatformMessage(
+            'com.cube23.balloonburst/lifecycle',
+            const StandardMethodCodec().encodeMethodCall(MethodCall(method)),
+            (_) {},
+          );
+        }
+
+        await tester.pumpWidget(benchmarkGame(session));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+        final firstStamp =
+            tester.binding.currentSystemFrameTimeStamp.inMicroseconds;
+        await tester.pump(const Duration(milliseconds: 30));
+        final secondStamp =
+            tester.binding.currentSystemFrameTimeStamp.inMicroseconds;
+        expectMountedSteps(session, 3);
+        final stats = session.gameState.qaFlutterFrameTimingStats!;
+        final gaps = session.gameState.qaFrameGapStats!;
+        final reportTimings = tester.platformDispatcher.onReportTimings!;
+        final observer = tester.state(find.byType(GameScreen))
+            as WidgetsBindingObserver;
+        if (pausedAtStop) {
+          await nativeLifecycle('nativePause');
+          await tester.pump(const Duration(milliseconds: 20));
+          expectMountedSteps(session, 3);
+        }
+
+        final before = session.captureEvidence();
+        final ownershipBefore = tracker.reportFields;
+        final gapsBefore = gaps.reportFields;
+        final timingsBefore = stats.reportFields;
+        final samplesBefore = stats.samples;
+        expect(tracker.isSealed, isFalse);
+        expect(tracker.isFrozen, isFalse);
+        session.clock.stop();
+        final stopped = session.captureEvidence();
+        expect(stopped, equals({
+          ...before,
+          'clock': {...section(before, 'clock'), 'stopped': true},
+        }));
+
+        // Receipt can arrive before another ticker callback sees the stop.
+        final lateFirst = timing_fixture.frame(
+            number: 1, wait: 1000, build: 2000, queue: 1000,
+            raster: 18000, start: firstStamp);
+        reportTimings([lateFirst]);
+        expect(tracker.isSealed, isTrue);
+        expect(tracker.isFrozen, isFalse);
+        expect(tracker.reportFields['matchedFrames'],
+            (ownershipBefore['matchedFrames'] as int) + 1);
+        expect(tracker.reportFields['matchedAfterSeal'],
+            (ownershipBefore['matchedAfterSeal'] as int) + 1);
+        expect(stats.samples, samplesBefore);
+
+        // Neither native nor Flutter lifecycle transitions may resume
+        // a stopped workload, even when the stop occurred during pause.
+        await nativeLifecycle('nativeResume');
+        await nativeLifecycle('nativeResumeSilent');
+        await nativeLifecycle('nativePause');
+        observer.didChangeAppLifecycleState(AppLifecycleState.paused);
+        observer.didChangeAppLifecycleState(AppLifecycleState.resumed);
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.pump(const Duration(seconds: 2));
+        expectMountedSteps(session, 3);
+        expect(session.clock.isStopped, isTrue);
+        expect(session.engine.runLifecycle.state, RunState.running);
+        expect(tracker.reportFields['registeredFrames'],
+            ownershipBefore['registeredFrames']);
+        expect(gaps.reportFields, gapsBefore);
+        expect(stats.reportFields, timingsBefore);
+        expect(session.captureEvidence(), equals(stopped));
+
+        final lateSecond = timing_fixture.frame(
+            number: 2, wait: 1000, build: 2000, queue: 1000,
+            raster: 18000, start: secondStamp);
+        final unrelated = timing_fixture.frame(
+            number: 3, wait: 1000, build: 2000, queue: 1000,
+            raster: 18000, start: secondStamp + 1);
+        reportTimings([lateSecond, unrelated, lateFirst]);
+        expect(tracker.reportFields['matchedFrames'],
+            (ownershipBefore['matchedFrames'] as int) + 2);
+        expect(tracker.reportFields['matchedAfterSeal'],
+            (ownershipBefore['matchedAfterSeal'] as int) + 2);
+        expect(tracker.reportFields['unmatchedTimings'],
+            (ownershipBefore['unmatchedTimings'] as int) + 2);
+        expect(tracker.pendingCount,
+            (ownershipBefore['pendingFrames'] as int) - 2);
+        expect(stats.reportFields, timingsBefore);
+        expect(session.captureEvidence(), equals(stopped));
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        expect(tracker.isFrozen, isTrue);
+        final frozen = tracker.reportFields;
+        reportTimings([lateSecond, unrelated]);
+        expect(tracker.reportFields, equals(frozen));
+        expect(session.captureEvidence(), equals(stopped));
+        expect(AudioPlayerService.diagnosticSummary, audioBefore);
+        expect(tester.takeException(), isNull);
+        await expectStorageUnchanged();
+      });
+    }
+
     testWidgets('mounted bounded gameplay stops at exact endpoint across schedules',
         (tester) async {
       const target = 181;
