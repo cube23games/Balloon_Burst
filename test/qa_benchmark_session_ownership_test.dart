@@ -26,6 +26,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'frame_phase_slow_stats_test.dart' as timing_fixture;
 import 'qa_benchmark_seeded_spawning_test.dart' show replay;
 
 void main() {
@@ -1080,6 +1081,134 @@ void main() {
       expect(session.clock.workloadValid, isTrue);
       expect(session.gameState.autoTapEnabled, isFalse);
     }
+
+    testWidgets('mounted frame ownership matches receipt through final gameplay frame',
+        (tester) async {
+      final session = await QaBenchmarkSession.create(targetSteps: 3);
+      sessions.add(session);
+      final tracker = session.frameOwnership;
+      await tester.pumpWidget(benchmarkGame(session));
+      await tester.pump();
+      expectMountedSteps(session, 0);
+      final before = tracker.reportFields;
+      await tester.pump(const Duration(milliseconds: 20));
+      expectMountedSteps(session, 1);
+      final firstStamp =
+          tester.binding.currentSystemFrameTimeStamp.inMicroseconds;
+      expect(tracker.reportFields['registeredFrames'],
+          (before['registeredFrames'] as int) + 1);
+      final reportTimings = tester.platformDispatcher.onReportTimings!;
+      final stats = session.gameState.qaFlutterFrameTimingStats!;
+      final samplesBefore = stats.samples;
+      final receiptBefore = tracker.reportFields;
+      final first = timing_fixture.frame(
+          number: 1, wait: 1000, build: 2000, queue: 1000,
+          raster: 18000, start: firstStamp);
+      final unrelated = timing_fixture.frame(
+          number: 2, wait: 1000, build: 2000, queue: 1000,
+          raster: 18000, start: firstStamp + 1);
+      reportTimings([first, unrelated, first]);
+      expect(tracker.reportFields['matchedFrames'],
+          (receiptBefore['matchedFrames'] as int) + 1);
+      expect(tracker.reportFields['unmatchedTimings'],
+          (receiptBefore['unmatchedTimings'] as int) + 2);
+      // Ownership is parallel instrumentation, not a legacy timing filter.
+      expect(stats.samples, samplesBefore + 3);
+
+      final beforeFinal = tracker.reportFields;
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(session.clock.completedSteps, 3);
+      expect(session.clock.targetReached, isTrue);
+      expect(session.clock.isStopped, isTrue);
+      expect(tracker.isSealed, isTrue);
+      expect(tracker.isFrozen, isFalse);
+      expect(tracker.reportFields['registeredFrames'],
+          (beforeFinal['registeredFrames'] as int) + 1);
+      final finalStamp =
+          tester.binding.currentSystemFrameTimeStamp.inMicroseconds;
+      final finalTiming = timing_fixture.frame(
+          number: 3, wait: 1000, build: 2000, queue: 1000,
+          raster: 18000, start: finalStamp);
+      final beforeLate = tracker.reportFields;
+      final samplesAtStop = stats.samples;
+      reportTimings([finalTiming]);
+      expect(tracker.reportFields['matchedFrames'],
+          (beforeLate['matchedFrames'] as int) + 1);
+      expect(tracker.reportFields['matchedAfterSeal'],
+          (beforeLate['matchedAfterSeal'] as int) + 1);
+      expect(stats.samples, samplesAtStop);
+      final registrations = tracker.reportFields['registeredFrames'];
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(tracker.reportFields['registeredFrames'], registrations);
+      expect(session.clock.completedSteps, 3);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tracker.isFrozen, isTrue);
+      final frozen = tracker.reportFields;
+      reportTimings([finalTiming, unrelated]);
+      expect(tracker.reportFields, equals(frozen));
+      expect(stats.samples, samplesAtStop);
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
+
+    testWidgets('mounted frame ownership excludes muted and paused registration',
+        (tester) async {
+      final session = await fresh();
+      final tracker = session.frameOwnership;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      Future<void> nativeLifecycle(String method) async {
+        await messenger.handlePlatformMessage(
+          'com.cube23.balloonburst/lifecycle',
+          const StandardMethodCodec().encodeMethodCall(MethodCall(method)),
+          (_) {},
+        );
+      }
+
+      await tester.pumpWidget(benchmarkGame(session, enabled: false));
+      await tester.pump(const Duration(seconds: 4));
+      expectMountedSteps(session, 0);
+      expect(tracker.reportFields['registeredFrames'], 0);
+      await tester.pumpWidget(benchmarkGame(session));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expectMountedSteps(session, 3);
+      final activeStamp =
+          tester.binding.currentSystemFrameTimeStamp.inMicroseconds;
+      final activeCount = tracker.reportFields['registeredFrames'] as int;
+      expect(activeCount, greaterThan(0));
+
+      await nativeLifecycle('nativePause');
+      await tester.pump(const Duration(seconds: 3));
+      expectMountedSteps(session, 3);
+      expect(tracker.reportFields['registeredFrames'], activeCount);
+      expect(tracker.isSealed, isFalse);
+      final beforeReceipt = tracker.reportFields;
+      final stats = session.gameState.qaFlutterFrameTimingStats!;
+      final samples = stats.samples;
+      tester.platformDispatcher.onReportTimings!([
+        timing_fixture.frame(
+            number: 1, wait: 1000, build: 2000, queue: 1000,
+            raster: 18000, start: activeStamp),
+      ]);
+      expect(tracker.reportFields['matchedFrames'],
+          (beforeReceipt['matchedFrames'] as int) + 1);
+      expect(tracker.reportFields['matchedAfterSeal'], 0);
+      expect(stats.samples, samples);
+
+      await nativeLifecycle('nativeResumeSilent');
+      await tester.pump();
+      expectMountedSteps(session, 3);
+      await tester.pump(const Duration(milliseconds: 50));
+      expectMountedSteps(session, 6);
+      expect(tracker.reportFields['registeredFrames'], greaterThan(activeCount));
+      expect(tracker.isSealed, isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tracker.isFrozen, isTrue);
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
 
     testWidgets('mounted bounded gameplay stops at exact endpoint across schedules',
         (tester) async {
