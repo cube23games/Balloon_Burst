@@ -15,8 +15,14 @@ import 'game_screen.dart';
 /// lifecycle and diagnostic hooks for the lifetime of its mounted widget.
 class QaBenchmarkScreen extends StatefulWidget {
   final AutoTapMode? autoTapMode;
+  /// Null retains the existing open-ended, manually captured workload.
+  final int? targetSteps;
 
-  const QaBenchmarkScreen({super.key, this.autoTapMode});
+  const QaBenchmarkScreen({
+    super.key,
+    this.autoTapMode,
+    this.targetSteps,
+  });
 
   @override
   State<QaBenchmarkScreen> createState() => _QaBenchmarkScreenState();
@@ -46,8 +52,10 @@ class _QaBenchmarkScreenState extends State<QaBenchmarkScreen> {
     }
 
     try {
-      final session =
-          await QaBenchmarkSession.create(autoTapMode: widget.autoTapMode);
+      final session = await QaBenchmarkSession.create(
+        autoTapMode: widget.autoTapMode,
+        targetSteps: widget.targetSteps,
+      );
       // Back navigation or parent removal can win the async creation race.
       // Never mount gameplay or leak a session after that point.
       if (!mounted || _closing) {
@@ -66,8 +74,9 @@ class _QaBenchmarkScreenState extends State<QaBenchmarkScreen> {
   @override
   void didUpdateWidget(covariant QaBenchmarkScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.autoTapMode != widget.autoTapMode) {
-      throw StateError('Benchmark mode requires a new route');
+    if (oldWidget.autoTapMode != widget.autoTapMode ||
+        oldWidget.targetSteps != widget.targetSteps) {
+      throw StateError('Benchmark configuration requires a new route');
     }
   }
 
@@ -85,19 +94,33 @@ class _QaBenchmarkScreenState extends State<QaBenchmarkScreen> {
 
   void _captureReport() {
     final session = _session;
-    if (_closing || session == null || _reportJson != null ||
-        ModalRoute.of(context)?.isCurrent != true) return;
+    if (!mounted || _closing || session == null || session.isDisposed ||
+        _reportJson != null || ModalRoute.of(context)?.isCurrent != true) return;
 
     // Stop first. Capture before unmounting the gameplay/diagnostic owners.
     // An operator stop is not a natural game-over or successful benchmark.
     session.clock.stop();
     final ended = session.engine.runLifecycle.state == RunState.ended;
+    // Natural terminal gameplay takes precedence if it coincides with the
+    // target. Target completion is independent of the clock validity flag.
+    final captureReason = ended
+        ? 'terminalRun'
+        : session.clock.targetReached ? 'targetReached' : 'operatorStopped';
     final report = <String, Object?>{
       ...session.captureEvidence(),
-      'captureReason': ended ? 'terminalRun' : 'operatorStopped',
+      'captureReason': captureReason,
     };
     final json = const JsonEncoder.withIndent('  ').convert(report);
     setState(() => _reportJson = json);
+  }
+
+  void _onBenchmarkCompleted(QaBenchmarkSession session) {
+    // The gameplay callback runs after synchronous frame processing.
+    // Reject stale notifications, including an outgoing route's callback.
+    if (!mounted || _closing || !identical(_session, session) ||
+        session.isDisposed || session.clock.targetSteps == null ||
+        !session.clock.isStopped) return;
+    _captureReport();
   }
 
   Future<void> _copyReport() async {
@@ -199,6 +222,7 @@ class _QaBenchmarkScreenState extends State<QaBenchmarkScreen> {
                   gameState: session.gameState,
                   spawner: session.spawner,
                   benchmarkSession: session,
+                  onBenchmarkCompleted: () => _onBenchmarkCompleted(session),
                   // Report capture does not open the ordinary debug HUD.
                   onRequestDebug: () {},
                   onMainMenu: _finish,
