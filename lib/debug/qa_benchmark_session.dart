@@ -67,6 +67,40 @@ class QaBenchmarkSession {
     }
   }
 
+  /// Describe embedded build identifiers, not cryptographic attestation.
+  /// Local/test builds may omit all identifiers. Partial or malformed input
+  /// must never be reported as complete provenance.
+  static Map<String, Object?> _buildProvenance() {
+    const commit = String.fromEnvironment('TJ45O_BUILD_COMMIT');
+    const runId = String.fromEnvironment('TJ45O_BUILD_RUN_ID');
+    const runNumber = String.fromEnvironment('TJ45O_BUILD_RUN_NUMBER');
+    const runAttempt = String.fromEnvironment('TJ45O_BUILD_RUN_ATTEMPT');
+    const variant = String.fromEnvironment('TJ45O_BUILD_VARIANT');
+
+    final values = [commit, runId, runNumber, runAttempt, variant];
+    final absent = values.every((value) => value.isEmpty);
+    final commitValid = commit.length == 40 &&
+        RegExp(r'^[0-9a-f]{40}$').hasMatch(commit);
+    bool positiveIdentifier(String value) =>
+        value.isNotEmpty &&
+        !RegExp(r'[^0-9]').hasMatch(value) &&
+        !value.startsWith('0');
+
+    final complete = commitValid &&
+        positiveIdentifier(runId) &&
+        positiveIdentifier(runNumber) &&
+        positiveIdentifier(runAttempt) &&
+        variant == 'qa-benchmark';
+    return Map<String, Object?>.unmodifiable({
+      'status': complete ? 'embedded' : absent ? 'unavailable' : 'incomplete',
+      'commitSha': commit.isEmpty ? null : commit,
+      'ciRunId': runId.isEmpty ? null : runId,
+      'ciRunNumber': runNumber.isEmpty ? null : runNumber,
+      'ciRunAttempt': runAttempt.isEmpty ? null : runAttempt,
+      'buildVariant': variant.isEmpty ? null : variant,
+    });
+  }
+
   /// Serialize the bounded clock history without exposing live mutable data.
   static Map<String, Object?> _catchUpEventFields(
       QaBenchmarkCatchUpEvent event) => Map<String, Object?>.unmodifiable({
@@ -150,6 +184,7 @@ class QaBenchmarkSession {
         // Always present in new reports, including zero-hit workloads.
         // Older schema-1 reports may lack this additive diagnostic.
         'catchUpOverload': _catchUpEvidence(),
+        'buildProvenance': _buildProvenance(),
         'paintCost': gameState.qaPaintCostStats?.reportFields,
         'frameGaps': gameState.qaFrameGapStats?.reportFields,
         'flutterFrameTiming': gameState.qaFlutterFrameTimingStats?.reportFields,
