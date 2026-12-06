@@ -9,6 +9,7 @@ import 'package:balloon_burst/tj_engine/engine/tj_engine.dart';
 import 'package:balloon_burst/audio/audio_player.dart';
 import 'package:balloon_burst/screens/game_screen.dart';
 import 'package:balloon_burst/screens/qa_benchmark_screen.dart';
+import 'package:balloon_burst/screens/start_screen.dart';
 import 'package:balloon_burst/screens/game/effects/lightning_painter.dart';
 import 'package:balloon_burst/screens/game/effects/world_surge_pulse.dart';
 import 'package:balloon_burst/screens/game/render/game_canvas.dart';
@@ -78,7 +79,36 @@ void main() {
     }
   }
 
+  final benchmarkEntry = find.byKey(const ValueKey('qa-benchmark-entry'));
+
+  Widget menuHost(TJEngine engine, {
+    required VoidCallback onStart,
+    required VoidCallback onSkyward,
+  }) => MaterialApp(
+        home: StartScreen(
+          engine: engine,
+          onStart: onStart,
+          onSkyward: onSkyward,
+        ),
+      );
+
   if (!QaBenchmarkFlags.enabled) {
+    testWidgets('disabled build hides benchmark entry on actual main menu',
+        (tester) async {
+      final engine = TJEngine();
+      await engine.loadAll();
+      await tester.pumpWidget(menuHost(engine,
+          onStart: () {}, onSkyward: () {}));
+      expect(benchmarkEntry, findsNothing);
+      expect(find.text('ENDLESS ARCADE'), findsOneWidget);
+      expect(find.text('SKYWARD JOURNEY'), findsOneWidget);
+      expect(find.byType(GameScreen), findsNothing);
+      expect(engine.wallet.balance, 4720);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
+
     testWidgets('disabled benchmark route refuses gameplay and returns safely',
         (tester) async {
       final navigatorKey = GlobalKey<NavigatorState>();
@@ -496,6 +526,139 @@ void main() {
       expect(session.clock.workloadValid, isTrue);
       expect(session.gameState.autoTapEnabled, isFalse);
     }
+
+    testWidgets('main menu workload cancellation rejects duplicate launches',
+        (tester) async {
+      final engine = TJEngine();
+      await engine.loadAll();
+      final audioBefore = AudioPlayerService.diagnosticSummary;
+      var ordinaryStarts = 0;
+      await tester.pumpWidget(menuHost(engine,
+          onStart: () => ordinaryStarts++,
+          onSkyward: () => ordinaryStarts++));
+      final ordinary = find.widgetWithText(ElevatedButton, 'ENDLESS ARCADE');
+      final skyward = find.widgetWithText(ElevatedButton, 'SKYWARD JOURNEY');
+      final staleStart = tester.widget<ElevatedButton>(ordinary).onPressed!;
+      final staleSkyward = tester.widget<ElevatedButton>(skyward).onPressed!;
+      await tester.ensureVisible(benchmarkEntry);
+      await tester.pump();
+      final launch = tester.widget<ElevatedButton>(benchmarkEntry).onPressed!;
+
+      // Invoke the captured handlers in the same frame, before the disabled
+      // buttons have rebuilt. The synchronous guard must reject stale taps.
+      launch();
+      launch();
+      staleStart();
+      staleSkyward();
+      await tester.pumpAndSettle();
+      expect(find.byType(SimpleDialog), findsOneWidget);
+      expect(find.text('QA benchmark workload'), findsOneWidget);
+      for (final mode in ['passive', 'clean', 'human', 'fail']) {
+        expect(find.byKey(ValueKey('qa-benchmark-mode-$mode')), findsOneWidget);
+      }
+      expect(find.byType(GameScreen), findsNothing);
+      expect(ordinaryStarts, 0);
+      await tester.binding.handlePopRoute();
+      // Cancellation's reverse transition must also retain the lock.
+      launch();
+      staleStart();
+      staleSkyward();
+      await tester.pumpAndSettle();
+      expect(find.byType(SimpleDialog), findsNothing);
+      expect(find.byType(QaBenchmarkScreen), findsNothing);
+      expect(tester.widget<ElevatedButton>(benchmarkEntry).onPressed, isNotNull);
+      expect(tester.widget<ElevatedButton>(ordinary).onPressed, isNotNull);
+      expect(tester.widget<ElevatedButton>(skyward).onPressed, isNotNull);
+      expect(ordinaryStarts, 0);
+      expect(AudioPlayerService.diagnosticSummary, audioBefore);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
+
+    testWidgets('main menu launches every workload and unlocks after disposal',
+        (tester) async {
+      final engine = TJEngine();
+      await engine.loadAll();
+      final audioBefore = AudioPlayerService.diagnosticSummary;
+      var ordinaryStarts = 0;
+      await tester.pumpWidget(menuHost(engine,
+          onStart: () => ordinaryStarts++,
+          onSkyward: () => ordinaryStarts++));
+      final ordinary = find.widgetWithText(ElevatedButton, 'ENDLESS ARCADE');
+      final staleStart = tester.widget<ElevatedButton>(ordinary).onPressed!;
+      final staleSkyward = tester.widget<ElevatedButton>(
+          find.widgetWithText(ElevatedButton, 'SKYWARD JOURNEY')).onPressed!;
+      final opened = <QaBenchmarkSession>[];
+
+      for (final mode in <AutoTapMode?>[null, ...AutoTapMode.values]) {
+        await tester.ensureVisible(benchmarkEntry);
+        await tester.pump();
+        final launch = tester.widget<ElevatedButton>(benchmarkEntry).onPressed!;
+        await tester.tap(benchmarkEntry);
+        await tester.pumpAndSettle();
+        final option = find.byKey(ValueKey(
+            'qa-benchmark-mode-${mode?.name ?? 'passive'}'));
+        expect(option, findsOneWidget);
+        await tester.tap(option);
+        // Keep physical frame partitions below the catch-up limit while the
+        // picker closes and the benchmark route opens.
+        await pumpRouteEntrance(tester);
+        await pumpRouteEntrance(tester);
+        expect(find.byType(QaBenchmarkScreen), findsOneWidget);
+        expect(find.byType(GameScreen), findsOneWidget);
+        final game = tester.widget<GameScreen>(find.byType(GameScreen));
+        final session = game.benchmarkSession!;
+        expect(session.autoTapMode, mode);
+        expect(session.engine, isNot(same(engine)));
+        expect(session.clock.completedSteps, greaterThan(0));
+        expect(session.clock.workloadValid, isTrue);
+        expect(session.clock.isStopped, isFalse);
+        expect(session.isDisposed, isFalse);
+        for (final previous in opened) {
+          expect(previous.isDisposed, isTrue);
+          expect(session, isNot(same(previous)));
+          expect(session.clock, isNot(same(previous.clock)));
+        }
+        opened.add(session);
+        launch();
+        staleStart();
+        staleSkyward();
+        expect(ordinaryStarts, 0);
+
+        final steps = session.clock.completedSteps;
+        await tester.binding.handlePopRoute();
+        expect(session.clock.isStopped, isTrue);
+        // The route has popped, but the outgoing gameplay subtree still
+        // exists. Neither a stale QA tap nor ordinary launch may enter it.
+        launch();
+        staleStart();
+        staleSkyward();
+        await tester.pump(const Duration(milliseconds: 20));
+        launch();
+        staleStart();
+        staleSkyward();
+        expect(session.clock.completedSteps, steps);
+        expect(ordinaryStarts, 0);
+        await tester.pumpAndSettle();
+        expect(session.isDisposed, isTrue);
+        expect(find.byType(QaBenchmarkScreen), findsNothing);
+        expect(find.byType(GameScreen), findsNothing);
+        expect(find.byType(SimpleDialog), findsNothing);
+        expect(tester.widget<ElevatedButton>(benchmarkEntry).onPressed,
+            isNotNull);
+        expect(tester.widget<ElevatedButton>(ordinary).onPressed, isNotNull);
+        expect(session.clock.completedSteps, steps);
+        expect(session.engine.wallet.balance, 0);
+        expect(engine.wallet.balance, 4720);
+        expect(AudioPlayerService.diagnosticSummary, audioBefore);
+        await expectStorageUnchanged();
+      }
+      expect(opened.length, 4);
+      expect(ordinaryStarts, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
+    });
 
     testWidgets('benchmark route back stops immediately and re-entry is fresh',
         (tester) async {
