@@ -163,6 +163,94 @@ void main() {
       'peakEvent': null,
     };
 
+    // Compile-time identifiers cannot be changed within a running Dart
+    // isolate. The normal enabled suite exercises the missing case.
+    // Dedicated CI invocations can select the other explicit fixtures
+    // with --dart-define and --plain-name, without faking the reader.
+    test('benchmark build provenance matches compile-time fixture', () async {
+      const fixture = String.fromEnvironment(
+          'TJ45O_TEST_PROVENANCE_CASE', defaultValue: 'missing');
+      const commit = '0123456789abcdef0123456789abcdef01234567';
+      final expected = switch (fixture) {
+        'missing' => <String, Object?>{
+          'status': 'unavailable',
+          'commitSha': null,
+          'ciRunId': null,
+          'ciRunNumber': null,
+          'ciRunAttempt': null,
+          'buildVariant': null,
+        },
+        'complete' => <String, Object?>{
+          'status': 'embedded',
+          'commitSha': commit,
+          'ciRunId': '9007199254740993',
+          'ciRunNumber': '213',
+          'ciRunAttempt': '2',
+          'buildVariant': 'qa-benchmark',
+        },
+        'partial' => <String, Object?>{
+          'status': 'incomplete',
+          'commitSha': commit,
+          'ciRunId': null,
+          'ciRunNumber': '213',
+          'ciRunAttempt': null,
+          'buildVariant': 'qa-benchmark',
+        },
+        'malformed' => <String, Object?>{
+          'status': 'incomplete',
+          'commitSha': commit,
+          'ciRunId': '0123',
+          'ciRunNumber': '213',
+          'ciRunAttempt': '2',
+          'buildVariant': 'qa-benchmark',
+        },
+        'badCommit' => <String, Object?>{
+          'status': 'incomplete',
+          'commitSha': 'not-a-commit',
+          'ciRunId': '123',
+          'ciRunNumber': '213',
+          'ciRunAttempt': '2',
+          'buildVariant': 'qa-benchmark',
+        },
+        'wrongVariant' => <String, Object?>{
+          'status': 'incomplete',
+          'commitSha': commit,
+          'ciRunId': '123',
+          'ciRunNumber': '213',
+          'ciRunAttempt': '2',
+          'buildVariant': 'qa',
+        },
+        _ => throw StateError('Unknown provenance fixture: $fixture'),
+      };
+
+      final session = await QaBenchmarkSession.create(targetSteps: 2);
+      sessions.add(session);
+      final other = await fresh();
+      Map<String, Object?> provenance(Map<String, Object?> evidence) =>
+          section(section(evidence, 'diagnostics'), 'buildProvenance');
+      final before = session.captureEvidence();
+      final encoded = jsonEncode(before);
+      expect(provenance(before), expected);
+      expect(provenance(other.captureEvidence()), expected);
+      expect(() => provenance(before)['status'] = 'forged',
+          throwsUnsupportedError);
+
+      // Build identity remains unchanged when an overloaded workload
+      // reaches its exact endpoint. Neither status certifies the other.
+      session.clock.advance(const Duration(milliseconds: 100), (_, __) {});
+      final after = session.captureEvidence();
+      expect(provenance(after), expected);
+      expect(section(after, 'clock')['targetReached'], isTrue);
+      expect(section(after, 'clock')['workloadValid'], isFalse);
+      expect(jsonDecode(jsonEncode(after)), equals(after));
+      expect(jsonEncode(before), encoded);
+      session.dispose();
+      expect(session.captureEvidence(), equals(after));
+      expect(provenance(other.captureEvidence()), expected);
+      expect(other.clock.workloadValid, isTrue);
+      await expectStorageUnchanged();
+    });
+
     test('overload JSON records fractional timing and zero-delta backlog',
         () async {
       final session = await fresh();
@@ -1410,6 +1498,9 @@ void main() {
         ...session.captureEvidence(),
         'captureReason': 'targetReached',
       }));
+      expect(section(section(report, 'diagnostics'), 'buildProvenance'),
+          section(section(session.captureEvidence(), 'diagnostics'),
+              'buildProvenance'));
       expect(section(report, 'gameplay')['gameplayUpdates'], 181);
       expect(section(report, 'gameplay')['runState'], 'running');
       expect(section(report, 'gameplay')['endReason'], isNull);
