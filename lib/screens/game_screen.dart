@@ -183,6 +183,7 @@ class _GameScreenState extends State<GameScreen>
   // Independent visual random stream per mounted benchmark. Never share
   // spawn or input randomness, and preserve ordinary per-burst randomness.
   static const int _benchmarkParticleSeed = 45003;
+  static const int _benchmarkLightningSeed = 45004;
   late final Random? _benchmarkParticleRandom;
 
   List<PopParticle> _burstParticles(double x, double y) =>
@@ -465,7 +466,20 @@ class _GameScreenState extends State<GameScreen>
       tapNow: widget.benchmarkSession == null ? null : _benchmarkTapNow,
     );
 
-    _surge = WorldSurgePulse(vsync: this);
+    if (widget.benchmarkSession == null) {
+      _surge = WorldSurgePulse(vsync: this);
+    } else {
+      // Lightning has an independent stream, consumed only on surge events.
+      // Never let a controlled workload activate shared audio or haptics.
+      final lightningRandom = Random(_benchmarkLightningSeed);
+      _surge = WorldSurgePulse(
+        vsync: this,
+        audioEnabled: false,
+        hapticsEnabled: false,
+        hapticsAllowed: false,
+        nextLightningSeed: () => lightningRandom.nextInt(1 << 31),
+      );
+    }
     _benchmarkParticleRandom = widget.benchmarkSession == null
         ? null
         : Random(_benchmarkParticleSeed);
