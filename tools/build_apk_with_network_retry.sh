@@ -64,7 +64,29 @@ fi
 # Enable frame/update timing and sampled paint costs, not the expensive
 # scheduler, wall-clock, handoff or app-frame breadcrumb probes.
 if [[ "$mode" == qa-benchmark ]]; then
+  # Identify the actual checkout, including a PR's synthetic merge commit,
+  # rather than labeling a merge build with only the PR head SHA.
+  # These are public CI identifiers, not signing credentials.
+  : "${GITHUB_SHA:?Benchmark builds require a CI checkout SHA}"
+  : "${GITHUB_RUN_ID:?Benchmark builds require a CI run ID}"
+  : "${GITHUB_RUN_ATTEMPT:?Benchmark builds require a CI run attempt}"
+  checkout_sha="$(git rev-parse --verify HEAD)"
+  if [[ ! "$checkout_sha" =~ ^[0-9a-f]{40}$ || "$checkout_sha" != "$GITHUB_SHA" ]]; then
+    echo "::error::Benchmark checkout SHA does not match CI source revision." >&2
+    exit 1
+  fi
+  for ci_value in "$GITHUB_RUN_ID" "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ATTEMPT"; do
+    if [[ ! "$ci_value" =~ ^[1-9][0-9]*$ ]]; then
+      echo "::error::Invalid benchmark CI numeric identifier." >&2
+      exit 1
+    fi
+  done
   command+=(
+    "--dart-define=TJ45O_BUILD_COMMIT=$checkout_sha"
+    "--dart-define=TJ45O_BUILD_RUN_ID=$GITHUB_RUN_ID"
+    "--dart-define=TJ45O_BUILD_RUN_NUMBER=$GITHUB_RUN_NUMBER"
+    "--dart-define=TJ45O_BUILD_RUN_ATTEMPT=$GITHUB_RUN_ATTEMPT"
+    "--dart-define=TJ45O_BUILD_VARIANT=$mode"
     --dart-define=ENABLE_QA_AUTOTAP=true
     --dart-define=TJ45O_BENCHMARK=true
     --dart-define=TJ45B_GLOW_AURA_V2=true
