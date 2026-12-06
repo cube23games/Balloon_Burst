@@ -187,6 +187,7 @@ class _StartScreenState extends State<StartScreen> {
         builder: (_) => QaBenchmarkScreen(
           autoTapMode: workload.mode,
           targetSteps: selection.duration.targetSteps,
+          enableTimingDrain: true,
         ),
       );
       await navigator.push(route);
