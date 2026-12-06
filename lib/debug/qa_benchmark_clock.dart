@@ -1,3 +1,26 @@
+/// Immutable evidence of a catch-up limit hit, before executing its batch.
+/// Pending units use the clock's integer time accumulator: one logical
+/// step is 1,000,000 units, and each active microsecond adds 60 units.
+/// This preserves fractional backlog without rounding or wall-clock reads.
+class QaBenchmarkCatchUpEvent {
+  final int hitIndex;
+  final int completedStepsBefore;
+  final int activeDeltaMicros;
+  final int pendingUnitsBeforeDelta;
+  final int pendingUnitsAfterDelta;
+
+  const QaBenchmarkCatchUpEvent._({
+    required this.hitIndex,
+    required this.completedStepsBefore,
+    required this.activeDeltaMicros,
+    required this.pendingUnitsBeforeDelta,
+    required this.pendingUnitsAfterDelta,
+  });
+
+  int get dueSteps =>
+      pendingUnitsAfterDelta ~/ QaBenchmarkClock._unitsPerStep;
+}
+
 /// Benchmark-only simulation time. Does not schedule frames or read wall time.
 ///
 /// Feed nonnegative active ticker deltas, excluding lifecycle pauses.
@@ -7,6 +30,7 @@
 class QaBenchmarkClock {
   static const int stepsPerSecond = 60;
   static const int maxStepsPerFrame = 4;
+  static const int maxRetainedCatchUpEvents = 16;
   static const int _unitsPerStep = Duration.microsecondsPerSecond;
   static const double stepSeconds = 1.0 / stepsPerSecond;
 
@@ -29,6 +53,8 @@ class QaBenchmarkClock {
   int _pendingUnits = 0;
   int _completedSteps = 0;
   int _catchUpLimitHits = 0;
+  final List<QaBenchmarkCatchUpEvent> _catchUpEvents = [];
+  QaBenchmarkCatchUpEvent? _peakCatchUpEvent;
   bool _advancing = false;
   bool _stepFailed = false;
   bool _stopped = false;
@@ -38,6 +64,15 @@ class QaBenchmarkClock {
   int get completedSteps => _completedSteps;
   int get pendingSteps => _pendingUnits ~/ _unitsPerStep;
   int get catchUpLimitHits => _catchUpLimitHits;
+
+  /// Keep the earliest hits in chronological order. Counts remain exact
+  /// even after the retained sample reaches capacity. The separate peak
+  /// preserves the largest due backlog, with earliest-hit tie breaking.
+  /// Returned lists are immutable snapshots, not live views of the clock.
+  List<QaBenchmarkCatchUpEvent> get catchUpEvents =>
+      List<QaBenchmarkCatchUpEvent>.unmodifiable(_catchUpEvents);
+  int get omittedCatchUpEvents => _catchUpLimitHits - _catchUpEvents.length;
+  QaBenchmarkCatchUpEvent? get peakCatchUpEvent => _peakCatchUpEvent;
   bool get workloadValid => _catchUpLimitHits == 0 && !_stepFailed;
   int get elapsedMilliseconds =>
       _completedSteps * Duration.millisecondsPerSecond ~/ stepsPerSecond;
@@ -58,10 +93,29 @@ class QaBenchmarkClock {
       throw StateError('Benchmark clock is busy or requires reset');
     }
     if (_stopped) return 0;
-    _pendingUnits += activeDelta.inMicroseconds * stepsPerSecond;
+    final pendingBeforeDelta = _pendingUnits;
+    final deltaMicros = activeDelta.inMicroseconds;
+    _pendingUnits += deltaMicros * stepsPerSecond;
     // Preserve the existing conservative overload rule even near a target.
     // A short remaining workload must not conceal an overloaded frame.
-    if (pendingSteps > maxStepsPerFrame) _catchUpLimitHits++;
+    if (pendingSteps > maxStepsPerFrame) {
+      _catchUpLimitHits++;
+      final peak = _peakCatchUpEvent;
+      final retain = _catchUpEvents.length < maxRetainedCatchUpEvents;
+      final newPeak = peak == null ||
+          _pendingUnits > peak.pendingUnitsAfterDelta;
+      if (retain || newPeak) {
+        final event = QaBenchmarkCatchUpEvent._(
+          hitIndex: _catchUpLimitHits,
+          completedStepsBefore: _completedSteps,
+          activeDeltaMicros: deltaMicros,
+          pendingUnitsBeforeDelta: pendingBeforeDelta,
+          pendingUnitsAfterDelta: _pendingUnits,
+        );
+        if (retain) _catchUpEvents.add(event);
+        if (newPeak) _peakCatchUpEvent = event;
+      }
+    }
     var executed = 0;
     _advancing = true;
     try {
@@ -98,6 +152,8 @@ class QaBenchmarkClock {
     _pendingUnits = 0;
     _completedSteps = 0;
     _catchUpLimitHits = 0;
+    _catchUpEvents.clear();
+    _peakCatchUpEvent = null;
     _stepFailed = false;
     _stopped = false;
   }
