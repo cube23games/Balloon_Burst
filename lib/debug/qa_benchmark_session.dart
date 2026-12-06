@@ -9,6 +9,7 @@ import 'debug_log.dart';
 import 'qa_benchmark_clock.dart';
 import 'qa_benchmark_engine_factory.dart';
 import 'qa_benchmark_flags.dart';
+import 'qa_benchmark_frame_ownership.dart';
 
 /// Owns fresh benchmark objects, never borrowed from the player session.
 ///
@@ -32,6 +33,12 @@ class QaBenchmarkSession {
 
   /// Logical simulation time belongs exclusively to this benchmark session.
   final QaBenchmarkClock clock;
+
+  /// Asynchronous timing ownership belongs to the same isolated session.
+  /// No caller may inject a shared tracker or reuse a disposed tracker.
+  /// The gameplay binding will register frames; the route will seal and
+  /// freeze receipt before exporting ownership evidence.
+  final QaBenchmarkFrameOwnership frameOwnership = QaBenchmarkFrameOwnership();
 
   bool _disposed = false;
   bool get isDisposed => _disposed;
@@ -203,6 +210,8 @@ class QaBenchmarkSession {
     if (_disposed) return;
     _disposed = true;
     clock.stop();
+    // A disposed session must reject stale timing deliveries permanently.
+    frameOwnership.freeze();
     debug.dispose();
   }
 }
