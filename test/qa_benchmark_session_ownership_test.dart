@@ -812,6 +812,85 @@ void main() {
       await expectStorageUnchanged();
     });
 
+    for (final playerMuted in [false, true]) {
+      testWidgets('mounted benchmark mute control preserves player muted=$playerMuted',
+          (tester) async {
+        final originalMuted = AudioPlayerService.muted;
+        addTearDown(() => AudioPlayerService.setMuted(originalMuted));
+        AudioPlayerService.setMuted(playerMuted);
+        final audioBefore = AudioPlayerService.diagnosticSummary;
+        final session = await fresh();
+        expect(session.engine.isMuted, isFalse);
+
+        await tester.pumpWidget(benchmarkGame(session));
+        await tester.pump();
+        final control = find.byWidgetPredicate((widget) =>
+            widget is IconButton &&
+            widget.tooltip == 'Benchmark audio disabled');
+        expect(control, findsOneWidget);
+        final button = tester.widget<IconButton>(control);
+        expect(button.onPressed, isNull);
+        expect((button.icon as Icon).icon, Icons.volume_off);
+        await tester.tap(control);
+        await tester.pump();
+
+        expect(session.engine.isMuted, isFalse);
+        expect(AudioPlayerService.muted, playerMuted);
+        expect(AudioPlayerService.diagnosticSummary, audioBefore);
+        await tester.pumpWidget(const SizedBox.shrink());
+        expect(session.clock.isStopped, isTrue);
+        expect(tester.takeException(), isNull);
+        expect(AudioPlayerService.diagnosticSummary, audioBefore);
+        await expectStorageUnchanged();
+      });
+    }
+
+    testWidgets('mounted benchmark shield break preserves global audio',
+        (tester) async {
+      final originalMuted = AudioPlayerService.muted;
+      addTearDown(() => AudioPlayerService.setMuted(originalMuted));
+      // Keep the global service unmuted so the benchmark cannot rely on
+      // the player's mute preference to suppress shield-break feedback.
+      AudioPlayerService.setMuted(false);
+      final audioBefore = AudioPlayerService.diagnosticSummary;
+      final session = await fresh();
+      await session.engine.shield.armForNextRun();
+
+      await tester.pumpWidget(benchmarkGame(session));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expectMountedSteps(session, 3);
+      expect(session.engine.shield.isActive, isTrue);
+      expect(session.gameState.shieldActivations, 1);
+
+      final flash = find.byWidgetPredicate((widget) =>
+          widget is Container && widget.color == Colors.amber.withOpacity(0.25));
+      expect(flash, findsNothing);
+      // Stage a real escaped balloon; the isolated shield must absorb it.
+      final canvas = tester.widget<GameCanvas>(find.byType(GameCanvas));
+      canvas.balloons.add(Balloon(id: 'qa-shield-escape', y: -100));
+      await tester.pump(const Duration(milliseconds: 50));
+      expectMountedSteps(session, 6);
+      expect(session.engine.shield.isActive, isFalse);
+      expect(session.gameState.shieldAbsorptions, 1);
+      expect(session.gameState.shieldEscapesPrevented, 1);
+      expect(session.engine.runLifecycle.getSnapshot().escapes, 0);
+      expect(session.engine.runLifecycle.state, RunState.running);
+      expect(flash, findsOneWidget);
+      expect(AudioPlayerService.diagnosticSummary, audioBefore);
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expectMountedSteps(session, 24);
+      expect(flash, findsNothing);
+      expect(AudioPlayerService.diagnosticSummary, audioBefore);
+      expect(session.engine.wallet.balance, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(session.clock.isStopped, isTrue);
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
+
     for (final mode in AutoTapMode.values) {
       testWidgets('mounted active ${mode.name} workload matches frame schedules',
           (tester) async {
