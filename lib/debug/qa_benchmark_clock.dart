@@ -10,6 +10,22 @@ class QaBenchmarkClock {
   static const int _unitsPerStep = Duration.microsecondsPerSecond;
   static const double stepSeconds = 1.0 / stepsPerSecond;
 
+  /// Optional exact logical endpoint. Null preserves open-ended operation.
+  /// Reset retains this configuration; a different target needs a new clock.
+  final int? targetSteps;
+
+  QaBenchmarkClock({this.targetSteps}) {
+    final target = targetSteps;
+    if (target != null && target <= 0) {
+      throw ArgumentError.value(target, 'targetSteps', 'must be positive');
+    }
+  }
+
+  /// Reaching the endpoint does not certify clock validity or render speed.
+  /// Early terminal gameplay and operator stops may finish below the target.
+  bool get targetReached =>
+      targetSteps != null && _completedSteps == targetSteps;
+
   int _pendingUnits = 0;
   int _completedSteps = 0;
   int _catchUpLimitHits = 0;
@@ -43,6 +59,8 @@ class QaBenchmarkClock {
     }
     if (_stopped) return 0;
     _pendingUnits += activeDelta.inMicroseconds * stepsPerSecond;
+    // Preserve the existing conservative overload rule even near a target.
+    // A short remaining workload must not conceal an overloaded frame.
     if (pendingSteps > maxStepsPerFrame) _catchUpLimitHits++;
     var executed = 0;
     _advancing = true;
@@ -52,6 +70,9 @@ class QaBenchmarkClock {
         _pendingUnits -= _unitsPerStep;
         _completedSteps++;
         executed++;
+        // Count the successful endpoint step before stopping. Retain any
+        // unused incoming time as evidence, never execute beyond the target.
+        if (targetReached) stop();
       }
     } catch (_) {
       // A callback may have partially mutated gameplay state. Do not retry
