@@ -126,14 +126,16 @@ class _GameScreenState extends State<GameScreen>
 
   // During a callback use its logical end-of-step time. Outside a callback
   // use only successfully completed steps; lifecycle gaps never add time.
-  DateTime _benchmarkTapNow() {
+  int _benchmarkLogicalNowMicros() {
     final clock = widget.benchmarkSession!.clock;
     final step = _benchmarkActiveStep ?? clock.completedSteps;
-    return _benchmarkTapEpoch.add(Duration(
-      microseconds: step * Duration.microsecondsPerSecond ~/
-          QaBenchmarkClock.stepsPerSecond,
-    ));
+    return step * Duration.microsecondsPerSecond ~/
+        QaBenchmarkClock.stepsPerSecond;
   }
+
+  DateTime _benchmarkTapNow() => _benchmarkTapEpoch.add(Duration(
+        microseconds: _benchmarkLogicalNowMicros(),
+      ));
   bool _benchmarkTickerEnabled = true;
   Size _lastSize = Size.zero;
 
@@ -478,6 +480,7 @@ class _GameScreenState extends State<GameScreen>
         hapticsEnabled: false,
         hapticsAllowed: false,
         nextLightningSeed: () => lightningRandom.nextInt(1 << 31),
+        logicalNowMicros: _benchmarkLogicalNowMicros,
       );
     }
     _benchmarkParticleRandom = widget.benchmarkSession == null
