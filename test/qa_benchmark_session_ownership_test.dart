@@ -70,10 +70,11 @@ void main() {
       );
 
   void pushBenchmark(GlobalKey<NavigatorState> navigatorKey,
-      {AutoTapMode? mode, int? targetSteps}) {
+      {AutoTapMode? mode, int? targetSteps, bool enableTimingDrain = false}) {
     navigatorKey.currentState!.push<void>(MaterialPageRoute<void>(
       builder: (_) => QaBenchmarkScreen(
-          autoTapMode: mode, targetSteps: targetSteps),
+          autoTapMode: mode, targetSteps: targetSteps,
+          enableTimingDrain: enableTimingDrain),
     ));
   }
 
@@ -1997,6 +1998,254 @@ void main() {
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(session.isDisposed, isTrue);
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
+
+    testWidgets('timing drain preserves stop snapshot and freezes late ownership JSON',
+        (tester) async {
+      final navigatorKey = GlobalKey<NavigatorState>();
+      final audioBefore = AudioPlayerService.diagnosticSummary;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final copied = <String>[];
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied.add((call.arguments as Map)['text'] as String);
+        }
+        return null;
+      });
+      addTearDown(() =>
+          messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      await tester.pumpWidget(routeHost(navigatorKey));
+      pushBenchmark(navigatorKey, enableTimingDrain: true);
+      await pumpRouteEntrance(tester);
+      final game = tester.widget<GameScreen>(find.byType(GameScreen));
+      final session = game.benchmarkSession!;
+      final tracker = session.frameOwnership;
+      await tester.pump(const Duration(milliseconds: 20));
+      final stamp = tester.binding.currentSystemFrameTimeStamp.inMicroseconds;
+      final reportTimings = tester.platformDispatcher.onReportTimings!;
+      final late = timing_fixture.frame(
+          number: 1, wait: 1000, build: 2000, queue: 1000,
+          raster: 18000, start: stamp);
+      final foreign = timing_fixture.frame(
+          number: 2, wait: 1000, build: 2000, queue: 1000,
+          raster: 18000, start: stamp + 1);
+      final stop = find.byKey(const ValueKey('qa-benchmark-stop-report'));
+      final drain = find.byKey(const ValueKey('qa-benchmark-timing-drain'));
+      final finder = find.byKey(const ValueKey('qa-benchmark-report-json'));
+      final staleStop = tester.widget<ElevatedButton>(stop).onPressed!;
+      final ownershipBefore = tracker.reportFields;
+      expect(tracker.pendingCount, greaterThan(1));
+      staleStop();
+      final snapshot = session.captureEvidence();
+      final steps = session.clock.completedSteps;
+      expect(session.clock.isStopped, isTrue);
+      expect(tracker.isSealed, isTrue);
+      expect(tracker.isFrozen, isFalse);
+      staleStop();
+      await tester.pump();
+      expect(drain, findsOneWidget);
+      expect(find.byType(GameScreen), findsOneWidget);
+      expect(finder, findsNothing);
+      expect(tester.widget<ElevatedButton>(stop).onPressed, isNull);
+
+      await tester.pump(const Duration(milliseconds: 1499));
+      expect(drain, findsOneWidget);
+      expect(finder, findsNothing);
+      expect(session.clock.completedSteps, steps);
+      expect(session.captureEvidence(), equals(snapshot));
+      reportTimings([late, foreign, late]);
+      expect(tracker.reportFields['matchedFrames'],
+          (ownershipBefore['matchedFrames'] as int) + 1);
+      expect(tracker.reportFields['matchedAfterSeal'],
+          (ownershipBefore['matchedAfterSeal'] as int) + 1);
+      expect(tracker.reportFields['unmatchedTimings'],
+          (ownershipBefore['unmatchedTimings'] as int) + 2);
+      expect(session.captureEvidence(), equals(snapshot));
+      // Deliberately mutate the isolated legacy collector after stop to
+      // prove the exported report uses the original snapshot, not a re-read.
+      session.gameState.qaFrameGapStats!.record(
+          rawDeltaSeconds: 0.2, runSeconds: 1.0);
+      expect(session.captureEvidence(), isNot(equals(snapshot)));
+      staleStop();
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(drain, findsNothing);
+      expect(find.byType(GameScreen), findsNothing);
+      expect(finder, findsOneWidget);
+      expect(tracker.isFrozen, isTrue);
+      final frozen = tracker.reportFields;
+      expect(frozen['pendingFrames'], greaterThan(0));
+      expect(frozen['allRegisteredMatched'], isFalse);
+      final json = tester.widget<SelectableText>(finder).data!;
+      expect(jsonDecode(json), equals({
+        ...snapshot,
+        'captureReason': 'operatorStopped',
+        'diagnostics': {
+          ...section(snapshot, 'diagnostics'),
+          'frameOwnership': {
+            ...frozen,
+            'receiptPolicy': 'fixedWindowAfterStop',
+            'configuredDrainMilliseconds': 1500,
+            'legacyTimingScope': 'receiptCutoffAtStop',
+          },
+        },
+      }));
+      reportTimings([foreign, late]);
+      staleStop();
+      await tester.pump(const Duration(seconds: 2));
+      expect(tracker.reportFields, equals(frozen));
+      expect(tester.widget<SelectableText>(finder).data, json);
+      expect(session.clock.completedSteps, steps);
+      await tester.tap(find.byKey(const ValueKey('qa-benchmark-copy-report')));
+      await tester.pump();
+      expect(copied, [json]);
+      await tester.tap(find.byKey(const ValueKey('qa-benchmark-report-finish')));
+      await tester.pumpAndSettle();
+      expect(session.isDisposed, isTrue);
+      expect(tracker.reportFields, equals(frozen));
+      expect(find.text('QA route test host'), findsOneWidget);
+      expect(AudioPlayerService.diagnosticSummary, audioBefore);
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
+
+    for (final terminal in [false, true]) {
+      testWidgets('automatic timing drain preserves capture reason (terminal=$terminal)',
+          (tester) async {
+        final navigatorKey = GlobalKey<NavigatorState>();
+        await tester.pumpWidget(routeHost(navigatorKey));
+        pushBenchmark(navigatorKey, targetSteps: 61, enableTimingDrain: true);
+        await pumpRouteEntrance(tester);
+        final game = tester.widget<GameScreen>(find.byType(GameScreen));
+        final session = game.benchmarkSession!;
+        final tracker = session.frameOwnership;
+        final staleCompletion = game.onBenchmarkCompleted!;
+        final drain = find.byKey(const ValueKey('qa-benchmark-timing-drain'));
+        final finder = find.byKey(const ValueKey('qa-benchmark-report-json'));
+        expect(session.clock.isStopped, isFalse);
+        staleCompletion();
+        await tester.pump();
+        expect(drain, findsNothing);
+        if (terminal) session.spawner.totalPops = 500;
+        for (var i = 0; i < 100 && !session.clock.isStopped; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        expect(session.clock.isStopped, isTrue);
+        expect(session.clock.targetReached, !terminal);
+        expect(session.clock.workloadValid, isTrue);
+        if (!terminal) expect(session.clock.completedSteps, 61);
+        final steps = session.clock.completedSteps;
+        final snapshot = session.captureEvidence();
+        final finalStamp =
+            tester.binding.currentSystemFrameTimeStamp.inMicroseconds;
+        final before = tracker.reportFields;
+        final callback = tester.platformDispatcher.onReportTimings!;
+        final finalTiming = timing_fixture.frame(
+            number: 1, wait: 1000, build: 2000, queue: 1000,
+            raster: 18000, start: finalStamp);
+        await tester.pump();
+        expect(drain, findsOneWidget);
+        expect(finder, findsNothing);
+        expect(tracker.isSealed, isTrue);
+        expect(tracker.isFrozen, isFalse);
+        staleCompletion();
+        callback([finalTiming]);
+        expect(tracker.reportFields['matchedAfterSeal'],
+            (before['matchedAfterSeal'] as int) + 1);
+        await tester.pump(const Duration(milliseconds: 1499));
+        expect(drain, findsOneWidget);
+        expect(finder, findsNothing);
+        expect(session.clock.completedSteps, steps);
+        staleCompletion();
+        await tester.pump(const Duration(milliseconds: 1));
+        expect(drain, findsNothing);
+        expect(find.byType(GameScreen), findsNothing);
+        expect(tracker.isFrozen, isTrue);
+        final frozen = tracker.reportFields;
+        final json = tester.widget<SelectableText>(finder).data!;
+        expect(jsonDecode(json), equals({
+          ...snapshot,
+          'captureReason': terminal ? 'terminalRun' : 'targetReached',
+          'diagnostics': {
+            ...section(snapshot, 'diagnostics'),
+            'frameOwnership': {
+              ...frozen,
+              'receiptPolicy': 'fixedWindowAfterStop',
+              'configuredDrainMilliseconds': 1500,
+              'legacyTimingScope': 'receiptCutoffAtStop',
+            },
+          },
+        }));
+        staleCompletion();
+        callback([finalTiming]);
+        await tester.pump(const Duration(seconds: 2));
+        expect(tracker.reportFields, equals(frozen));
+        expect(tester.widget<SelectableText>(finder).data, json);
+        expect(session.clock.completedSteps, steps);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(session.isDisposed, isTrue);
+        expect(tester.takeException(), isNull);
+        await expectStorageUnchanged();
+      });
+    }
+
+    testWidgets('leaving timing drain cancels cutoff and protects fresh route',
+        (tester) async {
+      final navigatorKey = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(routeHost(navigatorKey));
+      pushBenchmark(navigatorKey, enableTimingDrain: true);
+      await pumpRouteEntrance(tester);
+      final firstGame = tester.widget<GameScreen>(find.byType(GameScreen));
+      final first = firstGame.benchmarkSession!;
+      final staleCompletion = firstGame.onBenchmarkCompleted!;
+      final stop = find.byKey(const ValueKey('qa-benchmark-stop-report'));
+      final drain = find.byKey(const ValueKey('qa-benchmark-timing-drain'));
+      final finder = find.byKey(const ValueKey('qa-benchmark-report-json'));
+      final staleStop = tester.widget<ElevatedButton>(stop).onPressed!;
+      final staleTimings = tester.platformDispatcher.onReportTimings!;
+      final stamp = tester.binding.currentSystemFrameTimeStamp.inMicroseconds;
+      staleStop();
+      await tester.pump();
+      expect(drain, findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(first.isDisposed, isTrue);
+      expect(first.frameOwnership.isFrozen, isTrue);
+      final frozen = first.frameOwnership.reportFields;
+      final steps = first.clock.completedSteps;
+      expect(find.text('QA route test host'), findsOneWidget);
+      expect(finder, findsNothing);
+
+      pushBenchmark(navigatorKey, enableTimingDrain: true);
+      await pumpRouteEntrance(tester);
+      final second = tester.widget<GameScreen>(find.byType(GameScreen))
+          .benchmarkSession!;
+      expect(second, isNot(same(first)));
+      expect(second.frameOwnership.isFrozen, isFalse);
+      expect(second.clock.isStopped, isFalse);
+      staleStop();
+      staleCompletion();
+      // The dispatcher callback may be replaced by the new screen. It is
+      // not a session-specific callback, so only check frozen old evidence.
+      staleTimings([timing_fixture.frame(
+          number: 1, wait: 1000, build: 2000, queue: 1000,
+          raster: 18000, start: stamp)]);
+      for (var i = 0; i < 100; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(first.frameOwnership.reportFields, equals(frozen));
+      expect(first.clock.completedSteps, steps);
+      expect(second.clock.isStopped, isFalse);
+      expect(second.frameOwnership.isSealed, isFalse);
+      expect(finder, findsNothing);
+      expect(drain, findsNothing);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(second.isDisposed, isTrue);
       expect(tester.takeException(), isNull);
       await expectStorageUnchanged();
     });
