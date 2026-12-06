@@ -8,6 +8,7 @@ import 'package:balloon_burst/debug/debug_controller.dart';
 import 'package:balloon_burst/tj_engine/engine/tj_engine.dart';
 import 'package:balloon_burst/audio/audio_player.dart';
 import 'package:balloon_burst/screens/game_screen.dart';
+import 'package:balloon_burst/screens/qa_benchmark_screen.dart';
 import 'package:balloon_burst/screens/game/effects/lightning_painter.dart';
 import 'package:balloon_burst/screens/game/effects/world_surge_pulse.dart';
 import 'package:balloon_burst/screens/game/render/game_canvas.dart';
@@ -56,7 +57,47 @@ void main() {
     expect({for (final key in prefs.getKeys()) key: prefs.get(key)}, saved);
   }
 
+  Widget routeHost(GlobalKey<NavigatorState> navigatorKey) => MaterialApp(
+        navigatorKey: navigatorKey,
+        home: const Scaffold(body: Center(child: Text('QA route test host'))),
+      );
+
+  void pushBenchmark(GlobalKey<NavigatorState> navigatorKey,
+      {AutoTapMode? mode}) {
+    navigatorKey.currentState!.push<void>(MaterialPageRoute<void>(
+      builder: (_) => QaBenchmarkScreen(autoTapMode: mode),
+    ));
+  }
+
+  Future<void> pumpRouteEntrance(WidgetTester tester) async {
+    await tester.pump();
+    // Exercise the real route transition without manufacturing a long
+    // physical frame or overflowing the fixed-step catch-up budget.
+    for (var i = 0; i < 25; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+  }
+
   if (!QaBenchmarkFlags.enabled) {
+    testWidgets('disabled benchmark route refuses gameplay and returns safely',
+        (tester) async {
+      final navigatorKey = GlobalKey<NavigatorState>();
+      final audioBefore = AudioPlayerService.diagnosticSummary;
+      await tester.pumpWidget(routeHost(navigatorKey));
+      pushBenchmark(navigatorKey, mode: AutoTapMode.clean);
+      await pumpRouteEntrance(tester);
+      expect(find.text('QA benchmark is disabled in this build.'), findsOneWidget);
+      expect(find.byType(GameScreen), findsNothing);
+      expect(find.byType(GameCanvas), findsNothing);
+      await tester.tap(find.text('RETURN'));
+      await tester.pumpAndSettle();
+      expect(find.text('QA route test host'), findsOneWidget);
+      expect(find.byType(QaBenchmarkScreen), findsNothing);
+      expect(AudioPlayerService.diagnosticSummary, audioBefore);
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
+
     test('disabled build rejects session creation without storage changes',
         () async {
       await expectLater(
@@ -455,6 +496,109 @@ void main() {
       expect(session.clock.workloadValid, isTrue);
       expect(session.gameState.autoTapEnabled, isFalse);
     }
+
+    testWidgets('benchmark route back stops immediately and re-entry is fresh',
+        (tester) async {
+      final navigatorKey = GlobalKey<NavigatorState>();
+      final normalEngine = TJEngine();
+      await normalEngine.loadAll();
+      final audioBefore = AudioPlayerService.diagnosticSummary;
+      await tester.pumpWidget(routeHost(navigatorKey));
+      pushBenchmark(navigatorKey, mode: AutoTapMode.clean);
+      await pumpRouteEntrance(tester);
+
+      final game = tester.widget<GameScreen>(find.byType(GameScreen));
+      final first = game.benchmarkSession!;
+      expect(first.autoTapMode, AutoTapMode.clean);
+      expect(game.engine, same(first.engine));
+      expect(game.gameState, same(first.gameState));
+      expect(game.spawner, same(first.spawner));
+      expect(first.engine, isNot(same(normalEngine)));
+      expect(first.clock.completedSteps, greaterThan(0));
+      expect(first.clock.workloadValid, isTrue);
+      expect(first.clock.isStopped, isFalse);
+      expect(first.isDisposed, isFalse);
+      await first.engine.wallet.addCoins(25);
+      first.spawner.totalPops = 12;
+      first.gameState.log('first route only');
+      first.debug.log('qa', 'first route only');
+
+      final steps = first.clock.completedSteps;
+      // Request system back while gameplay is running, not after results.
+      await tester.binding.handlePopRoute();
+      expect(first.clock.isStopped, isTrue);
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(first.clock.completedSteps, steps);
+      await tester.pumpAndSettle();
+      expect(find.byType(QaBenchmarkScreen), findsNothing);
+      expect(find.text('QA route test host'), findsOneWidget);
+      expect(first.isDisposed, isTrue);
+      expect(first.clock.completedSteps, steps);
+
+      pushBenchmark(navigatorKey, mode: AutoTapMode.human);
+      await pumpRouteEntrance(tester);
+      final second = tester.widget<GameScreen>(find.byType(GameScreen))
+          .benchmarkSession!;
+      expect(second, isNot(same(first)));
+      expect(second.engine, isNot(same(first.engine)));
+      expect(second.gameState, isNot(same(first.gameState)));
+      expect(second.spawner, isNot(same(first.spawner)));
+      expect(second.clock, isNot(same(first.clock)));
+      expect(second.debug, isNot(same(first.debug)));
+      expect(second.autoTapMode, AutoTapMode.human);
+      expect(second.engine.wallet.balance, 0);
+      expect(second.spawner.totalPops, 0);
+      expect(second.debug.events, isEmpty);
+      expect(second.clock.workloadValid, isTrue);
+      expect(second.clock.isStopped, isFalse);
+      expect(first.clock.completedSteps, steps);
+      expect(first.isDisposed, isTrue);
+      expect(normalEngine.wallet.balance, 4720);
+      expect(AudioPlayerService.diagnosticSummary, audioBefore);
+      await tester.binding.handlePopRoute();
+      expect(second.clock.isStopped, isTrue);
+      await tester.pumpAndSettle();
+      expect(second.isDisposed, isTrue);
+      expect(find.text('QA route test host'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
+
+    testWidgets('benchmark route finish preserves terminal evidence and disposes',
+        (tester) async {
+      final navigatorKey = GlobalKey<NavigatorState>();
+      final audioBefore = AudioPlayerService.diagnosticSummary;
+      await tester.pumpWidget(routeHost(navigatorKey));
+      pushBenchmark(navigatorKey);
+      await pumpRouteEntrance(tester);
+      final session = tester.widget<GameScreen>(find.byType(GameScreen))
+          .benchmarkSession!;
+      expect(session.autoTapMode, isNull);
+      expect(session.clock.workloadValid, isTrue);
+      session.spawner.totalPops = 500;
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(session.clock.isStopped, isTrue);
+      final summary = session.engine.runLifecycle.latestSummary;
+      expect(summary?.endReason, EndReason.victory);
+      final steps = session.clock.completedSteps;
+      expect(find.byType(RunEndOverlay), findsNothing);
+      final finish = find.byKey(const ValueKey('qa-benchmark-finish'));
+      expect(finish, findsOneWidget);
+      await tester.tap(finish);
+      await tester.pumpAndSettle();
+      expect(find.text('QA route test host'), findsOneWidget);
+      expect(find.byType(QaBenchmarkScreen), findsNothing);
+      expect(session.isDisposed, isTrue);
+      expect(session.clock.isStopped, isTrue);
+      expect(session.clock.completedSteps, steps);
+      expect(session.engine.runLifecycle.latestSummary, same(summary));
+      expect(session.engine.wallet.balance, 0);
+      expect(session.engine.lastRunReward, isNull);
+      expect(session.engine.leaderboard.entries, isEmpty);
+      expect(AudioPlayerService.diagnosticSummary, audioBefore);
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
 
     testWidgets('mounted benchmark excludes repeated muted ticker intervals',
         (tester) async {
