@@ -179,6 +179,14 @@ class _GameScreenState extends State<GameScreen>
   DateTime? _resumeGraceUntil;
 
   late final AutoTapController _autoTapController;
+
+  // Independent visual random stream per mounted benchmark. Never share
+  // spawn or input randomness, and preserve ordinary per-burst randomness.
+  static const int _benchmarkParticleSeed = 45003;
+  late final Random? _benchmarkParticleRandom;
+
+  List<PopParticle> _burstParticles(double x, double y) =>
+      PopParticle.burst(x, y, random: _benchmarkParticleRandom);
   static const int _benchmarkInputWarmupSteps =
       2 * QaBenchmarkClock.stepsPerSecond;
 
@@ -458,6 +466,9 @@ class _GameScreenState extends State<GameScreen>
     );
 
     _surge = WorldSurgePulse(vsync: this);
+    _benchmarkParticleRandom = widget.benchmarkSession == null
+        ? null
+        : Random(_benchmarkParticleSeed);
     final benchmarkMode = widget.benchmarkSession?.autoTapMode;
     _autoTapController = benchmarkMode == null
         ? AutoTapController()
@@ -1493,7 +1504,7 @@ class _GameScreenState extends State<GameScreen>
         isPerfect: false,
       );
       // Keep auxiliary effects lightweight on lower-end Android devices.
-      _particles.addAll(PopParticle.burst(x, peer.y).take(5));
+      _particles.addAll(_burstParticles(x, peer.y).take(5));
       _shockwaves.add(
         PopShockwave(x: x, y: peer.y, age: 0, life: 0.28),
       );
@@ -1600,7 +1611,7 @@ class _GameScreenState extends State<GameScreen>
         final dist = sqrt(dx * dx + dy * dy);
 
         if (dist < balloonRadius + 32 && dist > balloonRadius) {
-          final nearMissBurst = PopParticle.burst(p.dx, p.dy);
+          final nearMissBurst = _burstParticles(p.dx, p.dy);
 
           _particles.addAll(
             nearMissBurst
@@ -1686,13 +1697,13 @@ class _GameScreenState extends State<GameScreen>
       isPerfect: _controller.lastTapPerfect,
     );
 
-    final popBurst = PopParticle.burst(p.dx, p.dy);
+    final popBurst = _burstParticles(p.dx, p.dy);
     _particles.addAll(
       popBurst.take(_controller.timingLockActive ? 6 : 10),
     );
 
     if (_controller.timingLockActive) {
-      final timingBurst = PopParticle.burst(p.dx, p.dy);
+      final timingBurst = _burstParticles(p.dx, p.dy);
 
       _particles.addAll(
         timingBurst.take(3).map((p) => PopParticle(
