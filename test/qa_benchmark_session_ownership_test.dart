@@ -69,9 +69,10 @@ void main() {
       );
 
   void pushBenchmark(GlobalKey<NavigatorState> navigatorKey,
-      {AutoTapMode? mode}) {
+      {AutoTapMode? mode, int? targetSteps}) {
     navigatorKey.currentState!.push<void>(MaterialPageRoute<void>(
-      builder: (_) => QaBenchmarkScreen(autoTapMode: mode),
+      builder: (_) => QaBenchmarkScreen(
+          autoTapMode: mode, targetSteps: targetSteps),
     ));
   }
 
@@ -803,8 +804,7 @@ void main() {
           } else {
             expect(gameplay, equals(referenceGameplay));
           }
-          // GameScreen may still receive physical ticks until automatic
-          // report integration. No further logical gameplay may execute.
+          // Extra physical pumps must not advance completed gameplay.
           await tester.pump(const Duration(milliseconds: 50));
           await tester.pump(const Duration(milliseconds: 50));
           expect(section(session.captureEvidence(), 'clock'), equals(clock));
@@ -1054,6 +1054,202 @@ void main() {
       expect(session.engine.lastRunReward, isNull);
       expect(session.engine.leaderboard.entries, isEmpty);
       expect(AudioPlayerService.diagnosticSummary, audioBefore);
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
+
+    testWidgets('bounded route automatically captures exact target and rejects stale callbacks',
+        (tester) async {
+      final navigatorKey = GlobalKey<NavigatorState>();
+      final audioBefore = AudioPlayerService.diagnosticSummary;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final copied = <String>[];
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied.add((call.arguments as Map)['text'] as String);
+        }
+        return null;
+      });
+      addTearDown(() =>
+          messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      await tester.pumpWidget(routeHost(navigatorKey));
+      pushBenchmark(navigatorKey, mode: AutoTapMode.clean, targetSteps: 181);
+      await pumpRouteEntrance(tester);
+      final game = tester.widget<GameScreen>(find.byType(GameScreen));
+      final session = game.benchmarkSession!;
+      final staleCompletion = game.onBenchmarkCompleted!;
+      final stop = find.byKey(const ValueKey('qa-benchmark-stop-report'));
+      final staleStop = tester.widget<ElevatedButton>(stop).onPressed!;
+      final reportFinder = find.byKey(const ValueKey('qa-benchmark-report-json'));
+      expect(session.clock.isStopped, isFalse);
+      staleCompletion();
+      await tester.pump();
+      expect(reportFinder, findsNothing);
+      for (var i = 0; i < 100 && !session.clock.isStopped; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(session.clock.completedSteps, 181);
+      expect(session.clock.targetReached, isTrue);
+      expect(session.clock.workloadValid, isTrue);
+      expect(session.clock.isStopped, isTrue);
+      await tester.pump();
+      expect(find.byType(GameScreen), findsNothing);
+      expect(find.text('QA BENCHMARK REPORT'), findsOneWidget);
+      final json = tester.widget<SelectableText>(reportFinder).data!;
+      final report = jsonDecode(json) as Map<String, dynamic>;
+      expect(report, equals({
+        ...session.captureEvidence(),
+        'captureReason': 'targetReached',
+      }));
+      expect(section(report, 'gameplay')['gameplayUpdates'], 181);
+      expect(section(report, 'gameplay')['runState'], 'running');
+      expect(section(report, 'gameplay')['endReason'], isNull);
+      expect(session.isDisposed, isFalse);
+      staleCompletion();
+      staleStop();
+      await tester.pump(const Duration(seconds: 5));
+      expect(tester.widget<SelectableText>(reportFinder).data, json);
+      expect(session.clock.completedSteps, 181);
+      await tester.tap(find.byKey(const ValueKey('qa-benchmark-copy-report')));
+      await tester.pump();
+      expect(copied, [json]);
+      await tester.tap(find.byKey(const ValueKey('qa-benchmark-report-finish')));
+      await tester.pumpAndSettle();
+      expect(session.isDisposed, isTrue);
+      expect(find.text('QA route test host'), findsOneWidget);
+      staleCompletion();
+      staleStop();
+      await tester.pump();
+      expect(reportFinder, findsNothing);
+      expect(session.engine.wallet.balance, 0);
+      expect(session.engine.lastRunReward, isNull);
+      expect(session.engine.leaderboard.entries, isEmpty);
+      expect(AudioPlayerService.diagnosticSummary, audioBefore);
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
+
+    testWidgets('bounded route manual stop preserves incomplete target',
+        (tester) async {
+      final navigatorKey = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(routeHost(navigatorKey));
+      pushBenchmark(navigatorKey, mode: AutoTapMode.clean, targetSteps: 600);
+      await pumpRouteEntrance(tester);
+      final game = tester.widget<GameScreen>(find.byType(GameScreen));
+      final session = game.benchmarkSession!;
+      final steps = session.clock.completedSteps;
+      expect(steps, greaterThan(0));
+      expect(steps, lessThan(600));
+      final before = session.captureEvidence();
+      await tester.tap(find.byKey(const ValueKey('qa-benchmark-stop-report')));
+      expect(session.clock.isStopped, isTrue);
+      game.onBenchmarkCompleted!();
+      await tester.pump();
+      final finder = find.byKey(const ValueKey('qa-benchmark-report-json'));
+      final json = tester.widget<SelectableText>(finder).data!;
+      expect(jsonDecode(json), equals({
+        ...before,
+        'clock': {...section(before, 'clock'), 'stopped': true},
+        'captureReason': 'operatorStopped',
+      }));
+      expect(session.clock.targetReached, isFalse);
+      await tester.pump(const Duration(seconds: 5));
+      expect(session.clock.completedSteps, steps);
+      expect(tester.widget<SelectableText>(finder).data, json);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(session.isDisposed, isTrue);
+      expect(find.text('QA route test host'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
+
+    for (final coincident in [false, true]) {
+      testWidgets(
+          'bounded route automatic terminal report preserves reason (coincident=$coincident)',
+          (tester) async {
+        final navigatorKey = GlobalKey<NavigatorState>();
+        final target = coincident ? 61 : 600;
+        await tester.pumpWidget(routeHost(navigatorKey));
+        pushBenchmark(navigatorKey, targetSteps: target);
+        await pumpRouteEntrance(tester);
+        final session = tester.widget<GameScreen>(find.byType(GameScreen))
+            .benchmarkSession!;
+        if (coincident) {
+          for (var i = 0; i < 80 && session.clock.completedSteps < target - 1; i++) {
+            await tester.pump(const Duration(microseconds: 16667));
+          }
+          expect(session.clock.completedSteps, target - 1);
+        }
+        final before = session.clock.completedSteps;
+        session.spawner.totalPops = 500;
+        await tester.pump(const Duration(milliseconds: 20));
+        expect(session.clock.isStopped, isTrue);
+        expect(session.clock.completedSteps, before + 1);
+        expect(session.clock.targetReached, coincident);
+        expect(session.engine.runLifecycle.latestSummary?.endReason,
+            EndReason.victory);
+        await tester.pump();
+        final finder = find.byKey(const ValueKey('qa-benchmark-report-json'));
+        expect(find.byType(GameScreen), findsNothing);
+        final json = tester.widget<SelectableText>(finder).data!;
+        final report = jsonDecode(json) as Map<String, dynamic>;
+        expect(report, equals({
+          ...session.captureEvidence(),
+          'captureReason': 'terminalRun',
+        }));
+        expect(section(report, 'clock')['targetReached'], coincident);
+        expect(section(report, 'gameplay')['endReason'], 'victory');
+        await tester.pump(const Duration(seconds: 5));
+        expect(tester.widget<SelectableText>(finder).data, json);
+        expect(session.clock.completedSteps, before + 1);
+        await tester.tap(find.byKey(const ValueKey('qa-benchmark-report-finish')));
+        await tester.pumpAndSettle();
+        expect(session.isDisposed, isTrue);
+        expect(session.engine.lastRunReward, isNull);
+        expect(session.engine.wallet.balance, 0);
+        expect(tester.takeException(), isNull);
+        await expectStorageUnchanged();
+      });
+    }
+
+    testWidgets('bounded route automatic target report preserves overload invalidity',
+        (tester) async {
+      final navigatorKey = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(routeHost(navigatorKey));
+      pushBenchmark(navigatorKey, mode: AutoTapMode.clean, targetSteps: 61);
+      await pumpRouteEntrance(tester);
+      final session = tester.widget<GameScreen>(find.byType(GameScreen))
+          .benchmarkSession!;
+      for (var i = 0; i < 80 && session.clock.completedSteps < 57; i++) {
+        await tester.pump(const Duration(microseconds: 16667));
+      }
+      expect(session.clock.completedSteps, 57);
+      expect(session.clock.workloadValid, isTrue);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(session.clock.completedSteps, 61);
+      expect(session.clock.targetReached, isTrue);
+      expect(session.clock.catchUpLimitHits, 1);
+      expect(session.clock.pendingSteps, 2);
+      expect(session.clock.workloadValid, isFalse);
+      await tester.pump();
+      final finder = find.byKey(const ValueKey('qa-benchmark-report-json'));
+      final json = tester.widget<SelectableText>(finder).data!;
+      final report = jsonDecode(json) as Map<String, dynamic>;
+      expect(report, equals({
+        ...session.captureEvidence(),
+        'captureReason': 'targetReached',
+      }));
+      expect(section(report, 'clock')['workloadValid'], isFalse);
+      expect(section(report, 'clock')['targetReached'], isTrue);
+      expect(section(report, 'clock')['pendingSteps'], 2);
+      await tester.pump(const Duration(seconds: 5));
+      expect(tester.widget<SelectableText>(finder).data, json);
+      expect(session.clock.completedSteps, 61);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(session.isDisposed, isTrue);
       expect(tester.takeException(), isNull);
       await expectStorageUnchanged();
     });
