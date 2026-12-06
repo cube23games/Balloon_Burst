@@ -1,5 +1,7 @@
 import '../game/balloon_spawner.dart';
 import '../game/game_state.dart';
+import '../game/qa_gradient_balloon_glow.dart';
+import '../game/qa_tight_aura_glow.dart';
 import '../tj_engine/engine/tj_engine.dart';
 import 'auto_tap/auto_tap_controller.dart';
 import 'debug_controller.dart';
@@ -10,8 +12,8 @@ import 'qa_benchmark_flags.dart';
 
 /// Owns fresh benchmark objects, never borrowed from the player session.
 ///
-/// GameScreen accepts an explicit session binding, but benchmark navigation
-/// remains disabled pending mounted isolation and global service verification.
+/// GameScreen accepts an explicit session binding. The dedicated QA route
+/// creates and disposes each session without borrowing the player's engine.
 class QaBenchmarkSession {
   /// Fixed workload seed for comparable benchmark runs on the same SDK.
   static const int spawnSeed = 45001;
@@ -57,6 +59,65 @@ class QaBenchmarkSession {
       session.dispose();
       rethrow;
     }
+  }
+
+  /// A versioned, immutable evidence snapshot. Capture on the UI isolate,
+  /// preferably after the clock stops and before leaving the QA route.
+  /// Optional diagnostics are null when their collectors are unavailable.
+  /// Clock validity is not a device-performance or full-workload verdict.
+  /// Never derive workload mode from mutable legacy auto-tap settings.
+  Map<String, Object?> captureEvidence() {
+    final run = engine.runLifecycle.getSnapshot();
+    return Map<String, Object?>.unmodifiable({
+      'schemaVersion': 1,
+      'workload': Map<String, Object?>.unmodifiable({
+        'mode': autoTapMode?.name ?? 'passive',
+        'spawnSeed': spawnSeed,
+        'autoTapSeed': autoTapMode == null ? null : autoTapSeed,
+        'glowRenderer': QaTightAuraGlow.enabled
+            ? QaTightAuraGlow.variant
+            : QaGradientBalloonGlow.variant,
+        'audioPolicy': 'silent',
+        'surgeHapticsAllowed': false,
+      }),
+      'clock': Map<String, Object?>.unmodifiable({
+        'stepsPerSecond': QaBenchmarkClock.stepsPerSecond,
+        'maxStepsPerFrame': QaBenchmarkClock.maxStepsPerFrame,
+        'completedSteps': clock.completedSteps,
+        'logicalElapsedMilliseconds': clock.elapsedMilliseconds,
+        'pendingSteps': clock.pendingSteps,
+        'catchUpLimitHits': clock.catchUpLimitHits,
+        'workloadValid': clock.workloadValid,
+        'stopped': clock.isStopped,
+      }),
+      'gameplay': Map<String, Object?>.unmodifiable({
+        'runState': run.state.name,
+        'endReason': run.endReason?.name,
+        'score': run.score,
+        'pops': run.pops,
+        'misses': run.misses,
+        'escapes': run.escapes,
+        'streak': run.streak,
+        'bestStreak': run.bestStreak,
+        'accuracy01': run.accuracy01,
+        'spawnerTotalPops': spawner.totalPops,
+        'world': spawner.currentWorld,
+        'maxWorldLevelReached': run.maxWorldLevelReached,
+        'gameplayUpdates': gameState.framesSinceStart,
+        'mercyEscapesPrevented': gameState.mercyEscapesPrevented,
+        'shieldAbsorptions': gameState.shieldAbsorptions,
+      }),
+      'diagnostics': Map<String, Object?>.unmodifiable({
+        'performanceHitches': gameState.perfHitchCount,
+        'paintCost': gameState.qaPaintCostStats?.reportFields,
+        'frameGaps': gameState.qaFrameGapStats?.reportFields,
+        'flutterFrameTiming': gameState.qaFlutterFrameTimingStats?.reportFields,
+        'gameUpdateTiming': gameState.qaGameUpdateTimingStats?.reportFields,
+        'framePhaseSlow': gameState.qaFramePhaseSlowStats?.reportFields,
+        'uiBuild': gameState.qaUiBuildStats?.reportFields,
+        'frameScheduler': gameState.qaFrameSchedulerStats?.reportFields,
+      }),
+    });
   }
 
   /// Stop the owned clock and release the notifier after gameplay unmounts.
