@@ -826,6 +826,7 @@ void main() {
           final checkpoints = <Map<String, Object?>>[];
           final finder = find.byType(GameCanvas);
           var sawParticles = false;
+          var sawParticleCheckpoint = false;
           var sawShockwaves = false;
           var sawScoreBursts = false;
           await tester.pumpWidget(benchmarkGame(session));
@@ -877,9 +878,11 @@ void main() {
               expect(after.score, beforeScore);
             }
 
-            // Compare logical gameplay and deterministic feedback.
-            // Random particle coordinates/counts are deliberately excluded
-            // until their independent random stream is integrated.
+            // Capture complete particle state at common logical checkpoints,
+            // not at unequal physical frame boundaries. Copy values so later
+            // updates cannot mutate earlier evidence.
+            sawParticleCheckpoint =
+                sawParticleCheckpoint || canvas.particles.isNotEmpty;
             checkpoints.add({
               'steps': steps,
               'pops': run.pops,
@@ -904,6 +907,16 @@ void main() {
                   [b.id, b.type.name, b.y, b.xOffset, b.baseXOffset,
                     b.phase, b.age, b.isPopped, b.ribbonGroupId],
               ],
+              'particles': [
+                for (final p in canvas.particles)
+                  [p.x, p.y, p.vx, p.vy, p.age, p.life, p.color,
+                    p.opacity, p.alive],
+              ],
+              'missPopups': [
+                for (final p in canvas.missPopups)
+                  [p.x, p.y, p.age, p.life, p.label, p.color,
+                    p.opacity, p.alive],
+              ],
               'shockwaves': [
                 for (final w in canvas.shockwaves)
                   [w.x, w.y, w.age, w.life],
@@ -920,6 +933,8 @@ void main() {
           expect(run.score, greaterThan(0));
           expect(run.pops, session.spawner.totalPops);
           expect(sawParticles, isTrue);
+          expect(sawParticleCheckpoint, isTrue,
+              reason: 'Exact comparisons must include live particle state');
           expect(sawShockwaves, isTrue);
           expect(sawScoreBursts, isTrue);
           expect(session.gameState.autoTapEnabled, injectLegacyInput);
