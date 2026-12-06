@@ -7,6 +7,154 @@ void main() {
   late QaBenchmarkClock clock;
   setUp(() => clock = QaBenchmarkClock());
 
+  test('exact target rejects zero and negative configuration', () {
+    expect(() => QaBenchmarkClock(targetSteps: 0), throwsArgumentError);
+    expect(() => QaBenchmarkClock(targetSteps: -1), throwsArgumentError);
+    expect(clock.targetSteps, isNull);
+    expect(clock.targetReached, isFalse);
+    expect(clock.isStopped, isFalse);
+  });
+
+  test('exact target produces identical steps across frame schedules', () {
+    // Test a non-round endpoint too, so the final physical batch can contain
+    // more due steps than the target permits.
+    for (final target in [600, 601]) {
+      for (final pattern in [
+        [10000],
+        [50000],
+        [1000, 49000, 17000, 33000],
+      ]) {
+        final c = QaBenchmarkClock(targetSteps: target);
+        final trace = <int>[];
+        var callback = 0;
+        while (!c.isStopped && callback < 2000) {
+          c.advance(Duration(microseconds: pattern[callback % pattern.length]),
+              (dt, index) {
+            expect(dt, QaBenchmarkClock.stepSeconds);
+            expect(c.completedSteps, index - 1);
+            expect(c.targetReached, isFalse);
+            trace.add(index);
+          });
+          callback++;
+        }
+        expect(c.targetReached, isTrue);
+        expect(c.isStopped, isTrue);
+        expect(c.targetSteps, target);
+        expect(c.completedSteps, target);
+        expect(c.elapsedMilliseconds, target * 1000 ~/ 60);
+        expect(c.workloadValid, isTrue);
+        expect(c.catchUpLimitHits, 0);
+        expect(trace, List.generate(target, (i) => i + 1));
+        final pending = c.pendingSteps;
+        for (final delta in [Duration.zero, const Duration(seconds: 10)]) {
+          expect(c.advance(delta, (_, __) => fail('Target overshoot')), 0);
+        }
+        expect(c.completedSteps, target);
+        expect(c.pendingSteps, pending);
+        expect(c.workloadValid, isTrue);
+      }
+    }
+  });
+
+  for (var target = 1; target <= 4; target++) {
+    final endpoint = target;
+    test('exact target stops at batch position $endpoint', () {
+      final c = QaBenchmarkClock(targetSteps: endpoint);
+      final trace = <int>[];
+      expect(c.advance(const Duration(microseconds: 66667), (_, index) {
+        trace.add(index);
+        expect(c.targetReached, isFalse);
+        expect(c.isStopped, isFalse);
+      }), endpoint);
+      expect(trace, List.generate(endpoint, (i) => i + 1));
+      expect(c.completedSteps, endpoint);
+      expect(c.pendingSteps, 4 - endpoint);
+      expect(c.targetReached, isTrue);
+      expect(c.isStopped, isTrue);
+      expect(c.workloadValid, isTrue);
+    });
+  }
+
+  test('early stop is distinct from exact target completion', () {
+    final c = QaBenchmarkClock(targetSteps: 4);
+    expect(c.advance(const Duration(microseconds: 66667), (_, index) {
+      if (index == 2) c.stop();
+    }), 2);
+    expect(c.completedSteps, 2);
+    expect(c.pendingSteps, 2);
+    expect(c.isStopped, isTrue);
+    expect(c.targetReached, isFalse);
+    expect(c.workloadValid, isTrue);
+    expect(c.advance(Duration.zero, ignoreStep), 0);
+  });
+
+  test('natural terminal step coinciding with exact target counts once', () {
+    final c = QaBenchmarkClock(targetSteps: 3);
+    final trace = <int>[];
+    expect(c.advance(const Duration(microseconds: 66667), (_, index) {
+      trace.add(index);
+      if (index == 3) c.stop();
+    }), 3);
+    expect(trace, [1, 2, 3]);
+    expect(c.targetReached, isTrue);
+    expect(c.isStopped, isTrue);
+    expect(c.pendingSteps, 1);
+    expect(c.advance(Duration.zero, ignoreStep), 0);
+  });
+
+  test('exact endpoint does not conceal overloaded incoming frame', () {
+    final c = QaBenchmarkClock(targetSteps: 2);
+    expect(c.advance(const Duration(milliseconds: 100), ignoreStep), 2);
+    expect(c.completedSteps, 2);
+    expect(c.targetReached, isTrue);
+    expect(c.isStopped, isTrue);
+    expect(c.pendingSteps, 4);
+    expect(c.catchUpLimitHits, 1);
+    expect(c.workloadValid, isFalse);
+    expect(c.advance(Duration.zero, ignoreStep), 0);
+    expect(c.pendingSteps, 4);
+    expect(c.catchUpLimitHits, 1);
+  });
+
+  test('failed endpoint callback never counts as completion', () {
+    final c = QaBenchmarkClock(targetSteps: 2);
+    expect(() => c.advance(const Duration(milliseconds: 50), (_, index) {
+      if (index == 2) throw StateError('staged endpoint failure');
+    }), throwsStateError);
+    expect(c.completedSteps, 1);
+    expect(c.pendingSteps, 2);
+    expect(c.targetReached, isFalse);
+    expect(c.workloadValid, isFalse);
+    expect(() => c.advance(Duration.zero, ignoreStep), throwsStateError);
+    c.stop();
+    expect(c.targetReached, isFalse);
+    expect(c.isStopped, isTrue);
+  });
+
+  test('reset preserves exact target but clears prior endpoint and overload', () {
+    final c = QaBenchmarkClock(targetSteps: 2);
+    c.advance(const Duration(milliseconds: 100), ignoreStep);
+    expect(c.targetReached, isTrue);
+    expect(c.workloadValid, isFalse);
+    c.reset();
+    expect(c.targetSteps, 2);
+    expect(c.targetReached, isFalse);
+    expect(c.isStopped, isFalse);
+    expect(c.completedSteps, 0);
+    expect(c.pendingSteps, 0);
+    expect(c.catchUpLimitHits, 0);
+    expect(c.workloadValid, isTrue);
+    expect(c.advance(const Duration(microseconds: 16666), ignoreStep), 0);
+    expect(c.advance(const Duration(microseconds: 1), ignoreStep), 1);
+    expect(c.targetReached, isFalse);
+    expect(c.advance(const Duration(microseconds: 16667), ignoreStep), 1);
+    expect(c.targetReached, isTrue);
+    expect(c.completedSteps, 2);
+    expect(c.isStopped, isTrue);
+    expect(c.pendingSteps, 0);
+    expect(c.workloadValid, isTrue);
+  });
+
   test('one active second executes exactly sixty fixed steps', () {
     final indices = <int>[];
     for (var i = 0; i < 60; i++) {
