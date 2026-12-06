@@ -252,6 +252,7 @@ class _GameScreenState extends State<GameScreen>
     // Late delivery can include pre-end frames; this is a receipt cutoff,
     // not a claim that all submitted raster frames have completed.
     if (stats == null || _benchmarkCompletionScheduled ||
+        benchmark?.clock.isStopped == true ||
         _isRunEnded || _isLifecyclePaused ||
         _resumeGraceUntil != null) return;
 
@@ -687,7 +688,9 @@ class _GameScreenState extends State<GameScreen>
   }
 
   void _pauseForNativeLifecycle(String reason) {
-    if (_isRunEnded) return;
+    if (_isRunEnded || widget.benchmarkSession?.clock.isStopped == true) {
+      return;
+    }
 
     if (_isLifecyclePaused) {
       if (!_showLifecyclePauseOverlay) {
@@ -725,7 +728,9 @@ class _GameScreenState extends State<GameScreen>
     AppLifecycleState state, {
     required bool showOverlayImmediately,
   }) {
-    if (_isRunEnded) return;
+    if (_isRunEnded || widget.benchmarkSession?.clock.isStopped == true) {
+      return;
+    }
 
     if (_isLifecyclePaused) {
       if (showOverlayImmediately && !_showLifecyclePauseOverlay) {
@@ -762,7 +767,9 @@ class _GameScreenState extends State<GameScreen>
   }
 
   void _resumeFromLifecyclePause() {
-    if (_benchmarkCompletionScheduled || !_isLifecyclePaused || _isRunEnded) {
+    if (_benchmarkCompletionScheduled ||
+        widget.benchmarkSession?.clock.isStopped == true ||
+        !_isLifecyclePaused || _isRunEnded) {
       return;
     }
 
@@ -795,7 +802,10 @@ class _GameScreenState extends State<GameScreen>
   }
 
   void _resumeFromNativeLifecycleSilently() {
-    if (_benchmarkCompletionScheduled || _isRunEnded) return;
+    if (_benchmarkCompletionScheduled ||
+        widget.benchmarkSession?.clock.isStopped == true || _isRunEnded) {
+      return;
+    }
 
     _qaSchedulerStats?.markLifecycle('nativeSilentResume');
     QaFrameRequestBinding.active?.stats.markLifecycle();
@@ -842,6 +852,16 @@ class _GameScreenState extends State<GameScreen>
     if (_benchmarkCompletionScheduled) return;
     if (benchmark != null && benchmark.isDisposed) {
       benchmark.clock.stop();
+      return;
+    }
+    // An operator may stop an open-ended benchmark while gameplay
+    // remains mounted to receive outstanding raster timings. Do not
+    // accumulate ticker-gap or update diagnostics during that interval.
+    // Keep the ownership receipt path alive until the report cutoff.
+    if (benchmark != null && benchmark.clock.isStopped) {
+      benchmark.frameOwnership.seal();
+      if (_finishBoundedBenchmark()) return;
+      _ticker.stop();
       return;
     }
     if (benchmark != null && !_benchmarkTickerEnabled) {
