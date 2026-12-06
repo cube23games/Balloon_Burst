@@ -19,6 +19,8 @@ class WorldSurgePulse {
   final bool _audioEnabled;
   final bool _hapticsAllowed;
   final int Function() _nextLightningSeed;
+  final int Function()? _logicalNowMicros;
+  int? _logicalSurgeStartMicros;
 
   int _lastSurgeWorld = 0;
   bool _invertColors = false;
@@ -38,9 +40,11 @@ class WorldSurgePulse {
     bool audioEnabled = true,
     bool hapticsAllowed = true,
     int Function()? nextLightningSeed,
+    int Function()? logicalNowMicros,
   })  : _audioEnabled = audioEnabled,
         _hapticsAllowed = hapticsAllowed,
         _nextLightningSeed = nextLightningSeed ?? _wallClockLightningSeed,
+        _logicalNowMicros = logicalNowMicros,
         _pulseCtrl = AnimationController(
           vsync: vsync,
           duration: const Duration(milliseconds: 220),
@@ -91,6 +95,7 @@ class WorldSurgePulse {
     _lastSurgeWorld = 0;
     _invertColors = false;
     _lightningSeed = 1;
+    _logicalSurgeStartMicros = null;
 
     _pulseCtrl.reset();
     _shakeCtrl.reset();
@@ -127,6 +132,15 @@ class WorldSurgePulse {
         HapticFeedback.mediumImpact();
       }
 
+      // Logical mode derives visual progress from the caller's simulation
+      // time. It never starts the independent animation tickers. The caller
+      // must rebuild the view after advancing that clock.
+      if (_logicalNowMicros != null) {
+        _logicalSurgeStartMicros = _logicalNowMicros!();
+        _lightningSeed = _nextLightningSeed();
+        return;
+      }
+
       // Color fake-out pulse
       _invertColors = true;
       _pulseCtrl
@@ -146,28 +160,58 @@ class WorldSurgePulse {
     }
   }
 
-  // --- Pulse ---
-  bool get showNextWorldColor => _invertColors;
+  int? get _logicalElapsedMicros {
+    final start = _logicalSurgeStartMicros;
+    if (start == null) return null;
+    return max(0, _logicalNowMicros!() - start);
+  }
 
-  bool get isPulseActive => _pulseCtrl.isAnimating || _pulseCtrl.value > 0.0;
+  double _logicalProgress(Duration duration) {
+    final elapsed = _logicalElapsedMicros;
+    if (elapsed == null) return 0.0;
+    return (elapsed / duration.inMicroseconds).clamp(0.0, 1.0);
+  }
+
+  bool _logicalActive(Duration duration) {
+    final elapsed = _logicalElapsedMicros;
+    return elapsed != null && elapsed < duration.inMicroseconds;
+  }
+
+  // --- Pulse ---
+  bool get showNextWorldColor => _logicalNowMicros == null
+      ? _invertColors
+      : _logicalActive(_pulseCtrl.duration!);
+
+  bool get isPulseActive => _logicalNowMicros == null
+      ? _pulseCtrl.isAnimating || _pulseCtrl.value > 0.0
+      : _logicalActive(_pulseCtrl.duration!);
 
   double get pulseOpacity {
-    final t = _pulseCtrl.value.clamp(0.0, 1.0);
+    final t = _logicalNowMicros == null
+        ? _pulseCtrl.value.clamp(0.0, 1.0)
+        : _logicalProgress(_pulseCtrl.duration!);
     final eased = 1.0 - t;
     return pulseMaxOpacity * eased * eased;
   }
 
   // --- Shake ---
   double get shakeYOffset {
-    final t = _shakeCtrl.value.clamp(0.0, 1.0);
+    final t = _logicalNowMicros == null
+        ? _shakeCtrl.value.clamp(0.0, 1.0)
+        : _logicalProgress(_shakeCtrl.duration!);
     return sin(pi * t) * shakeAmpPx;
   }
 
   // --- Lightning ---
-  bool get isLightningActive =>
-      _lightningCtrl.isAnimating || _lightningCtrl.value > 0.0;
+  bool get isLightningActive => _logicalNowMicros == null
+      ? _lightningCtrl.isAnimating || _lightningCtrl.value > 0.0
+      : _logicalActive(_lightningCtrl.duration!);
 
-  double get lightningT => _lightningCtrl.value.clamp(0.0, 1.0);
+  double get lightningT => _logicalNowMicros == null
+      ? _lightningCtrl.value.clamp(0.0, 1.0)
+      : isLightningActive
+          ? _logicalProgress(_lightningCtrl.duration!)
+          : 0.0;
 
   int get lightningSeed => _lightningSeed;
 
