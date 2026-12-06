@@ -1,9 +1,13 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../debug/auto_tap/auto_tap_controller.dart';
 import '../debug/qa_benchmark_flags.dart';
 import '../debug/qa_benchmark_session.dart';
+import '../tj_engine/engine/run/models/run_state.dart';
 import 'game_screen.dart';
 
 /// Dedicated QA route. It owns its session and never accepts player state.
@@ -22,6 +26,8 @@ class _QaBenchmarkScreenState extends State<QaBenchmarkScreen> {
   QaBenchmarkSession? _session;
   String? _unavailableReason;
   bool _closing = false;
+  String? _reportJson;
+  bool _copyingReport = false;
 
   @override
   void initState() {
@@ -77,6 +83,94 @@ class _QaBenchmarkScreenState extends State<QaBenchmarkScreen> {
     Navigator.of(context).pop();
   }
 
+  void _captureReport() {
+    final session = _session;
+    if (_closing || session == null || _reportJson != null ||
+        ModalRoute.of(context)?.isCurrent != true) return;
+
+    // Stop first. Capture before unmounting the gameplay/diagnostic owners.
+    // An operator stop is not a natural game-over or successful benchmark.
+    session.clock.stop();
+    final ended = session.engine.runLifecycle.state == RunState.ended;
+    final report = <String, Object?>{
+      ...session.captureEvidence(),
+      'captureReason': ended ? 'terminalRun' : 'operatorStopped',
+    };
+    final json = const JsonEncoder.withIndent('  ').convert(report);
+    setState(() => _reportJson = json);
+  }
+
+  Future<void> _copyReport() async {
+    final json = _reportJson;
+    if (_closing || _copyingReport || json == null) return;
+    setState(() => _copyingReport = true);
+    var copied = false;
+    try {
+      await Clipboard.setData(ClipboardData(text: json));
+      copied = true;
+    } catch (_) {
+      // Keep the captured report available for selection or another attempt.
+    } finally {
+      if (mounted && !_closing) {
+        setState(() => _copyingReport = false);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(copied
+              ? 'Benchmark report copied'
+              : 'Unable to copy report — select text or retry'),
+        ));
+      }
+    }
+  }
+
+  Widget _buildReport(String json) => Scaffold(
+        appBar: AppBar(
+          title: const Text('QA BENCHMARK REPORT'),
+        ),
+        body: SafeArea(
+          child: Column(
+            children: [
+              const Padding(
+                padding: EdgeInsets.all(12),
+                child: Text(
+                  'Simulation stopped. Clock validity is not a performance verdict.',
+                  textAlign: TextAlign.center,
+                ),
+              ),
+              Expanded(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(12),
+                  child: SelectableText(
+                    json,
+                    key: const ValueKey('qa-benchmark-report-json'),
+                    style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: Wrap(
+                  spacing: 12,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    ElevatedButton(
+                      key: const ValueKey('qa-benchmark-copy-report'),
+                      onPressed: _copyingReport ? null : _copyReport,
+                      child: const Text('COPY JSON'),
+                    ),
+                    ElevatedButton(
+                      key: const ValueKey('qa-benchmark-report-finish'),
+                      onPressed: _finish,
+                      child: const Text('RETURN TO MENU'),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+
   @override
   void dispose() {
     _beginClosing();
@@ -89,19 +183,42 @@ class _QaBenchmarkScreenState extends State<QaBenchmarkScreen> {
   Widget build(BuildContext context) {
     final session = _session;
     final reason = _unavailableReason;
+    final report = _reportJson;
     return PopScope<Object?>(
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) _beginClosing();
       },
-      child: session != null
-          ? GameScreen(
-              engine: session.engine,
-              gameState: session.gameState,
-              spawner: session.spawner,
-              benchmarkSession: session,
-              // The benchmark report and debug entry are separate milestones.
-              onRequestDebug: () {},
-              onMainMenu: _finish,
+      child: report != null
+          ? _buildReport(report)
+          : session != null
+          ? Stack(
+              fit: StackFit.expand,
+              children: [
+                GameScreen(
+                  engine: session.engine,
+                  gameState: session.gameState,
+                  spawner: session.spawner,
+                  benchmarkSession: session,
+                  // Report capture does not open the ordinary debug HUD.
+                  onRequestDebug: () {},
+                  onMainMenu: _finish,
+                ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 8,
+                  child: SafeArea(
+                    top: false,
+                    child: Center(
+                      child: ElevatedButton(
+                        key: const ValueKey('qa-benchmark-stop-report'),
+                        onPressed: _captureReport,
+                        child: const Text('STOP & REPORT'),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             )
           : Scaffold(
               appBar: AppBar(title: const Text('QA BENCHMARK')),
