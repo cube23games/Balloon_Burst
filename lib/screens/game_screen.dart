@@ -563,7 +563,9 @@ class _GameScreenState extends State<GameScreen>
       },
     );
 
-    AudioPlayerService.playShieldBreak();
+    if (widget.benchmarkSession == null) {
+      AudioPlayerService.playShieldBreak();
+    }
     if (mounted) setState(() {});
   }
 
@@ -2240,17 +2242,24 @@ class _GameScreenState extends State<GameScreen>
                       ),
                       child: IconButton(
                         icon: Icon(
-                          widget.engine.isMuted
+                          widget.benchmarkSession != null || widget.engine.isMuted
                               ? Icons.volume_off
                               : Icons.volume_up,
                           color: Colors.white,
                         ),
-                        onPressed: () async {
-                          final muted = await widget.engine.toggleMute();
-                          AudioPlayerService.setMuted(muted);
-                          if (!mounted) return;
-                          setState(() {});
-                        },
+                        // Benchmark audio is fixed silent; do not expose a
+                        // control that can modify the global player service.
+                        tooltip: widget.benchmarkSession != null
+                            ? 'Benchmark audio disabled'
+                            : null,
+                        onPressed: widget.benchmarkSession != null
+                            ? null
+                            : () async {
+                                final muted = await widget.engine.toggleMute();
+                                AudioPlayerService.setMuted(muted);
+                                if (!mounted) return;
+                                setState(() {});
+                              },
                       ),
                     ),
                     const SizedBox(width: 8),
