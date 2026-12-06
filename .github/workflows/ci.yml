@@ -328,6 +328,18 @@ jobs:
           bash tools/build_apk_with_network_retry.sh qa-paint-cost
           cp build/app/outputs/flutter-apk/app-release.apk artifacts/balloon-burst-internal-qa-paint-cost.apk
 
+      - name: Build TJ-45O-B controlled benchmark QA APK (NOT FOR RELEASE)
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        env:
+          BB_SIGNING_STORE_PASSWORD: ${{ secrets.BB_SIGNING_STORE_PASSWORD }}
+          BB_SIGNING_KEY_ALIAS: ${{ secrets.BB_SIGNING_KEY_ALIAS }}
+          BB_SIGNING_KEY_PASSWORD: ${{ secrets.BB_SIGNING_KEY_PASSWORD }}
+        run: |
+          flutter clean
+          flutter pub get
+          bash tools/build_apk_with_network_retry.sh qa-benchmark
+          cp build/app/outputs/flutter-apk/app-release.apk artifacts/balloon-burst-internal-qa-benchmark.apk
+
       - name: Verify signatures and incrementing versionCode
         if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         shell: bash
@@ -379,6 +391,7 @@ jobs:
           clock_epoch="artifacts/balloon-burst-internal-qa-clock-epoch.apk"
           app_frame="artifacts/balloon-burst-internal-qa-app-frame.apk"
           paint_cost="artifacts/balloon-burst-internal-qa-paint-cost.apk"
+          benchmark="artifacts/balloon-burst-internal-qa-benchmark.apk"
           public_cert="$(cert_sha "$public")"
           qa_cert="$(cert_sha "$qa")"
           glow_cert="$(cert_sha "$glow")"
@@ -394,6 +407,7 @@ jobs:
           clock_epoch_cert="$(cert_sha "$clock_epoch")"
           app_frame_cert="$(cert_sha "$app_frame")"
           paint_cost_cert="$(cert_sha "$paint_cost")"
+          benchmark_cert="$(cert_sha "$benchmark")"
           public_version="$(version_code "$public")"
           qa_version="$(version_code "$qa")"
           glow_version="$(version_code "$glow")"
@@ -409,8 +423,9 @@ jobs:
           clock_epoch_version="$(version_code "$clock_epoch")"
           app_frame_version="$(version_code "$app_frame")"
           paint_cost_version="$(version_code "$paint_cost")"
+          benchmark_version="$(version_code "$benchmark")"
 
-          if [[ -z "$public_cert" || "$public_cert" != "$qa_cert" || "$public_cert" != "$glow_cert" || "$public_cert" != "$aura_cert" || "$public_cert" != "$diag_cert" || "$public_cert" != "$phases_cert" || "$public_cert" != "$androidp_cert" || "$public_cert" != "$uibuild_cert" || "$public_cert" != "$scheduler_cert" || "$public_cert" != "$wall_cert" || "$public_cert" != "$frame_request_cert" || "$public_cert" != "$native_handoff_cert" || "$public_cert" != "$clock_epoch_cert" || "$public_cert" != "$app_frame_cert" || "$public_cert" != "$paint_cost_cert" ]]; then
+          if [[ -z "$public_cert" || "$public_cert" != "$qa_cert" || "$public_cert" != "$glow_cert" || "$public_cert" != "$aura_cert" || "$public_cert" != "$diag_cert" || "$public_cert" != "$phases_cert" || "$public_cert" != "$androidp_cert" || "$public_cert" != "$uibuild_cert" || "$public_cert" != "$scheduler_cert" || "$public_cert" != "$wall_cert" || "$public_cert" != "$frame_request_cert" || "$public_cert" != "$native_handoff_cert" || "$public_cert" != "$clock_epoch_cert" || "$public_cert" != "$app_frame_cert" || "$public_cert" != "$paint_cost_cert" || "$public_cert" != "$benchmark_cert" ]]; then
             echo "::error::Public and QA signing certificates differ or are missing."
             exit 1
           fi
@@ -428,14 +443,16 @@ jobs:
                  "$native_handoff_version" != "$GITHUB_RUN_NUMBER" ||
                  "$clock_epoch_version" != "$GITHUB_RUN_NUMBER" ||
                  "$app_frame_version" != "$GITHUB_RUN_NUMBER" ||
-                 "$paint_cost_version" != "$GITHUB_RUN_NUMBER" ]]; then
+                 "$paint_cost_version" != "$GITHUB_RUN_NUMBER" ||
+                 "$benchmark_version" != "$GITHUB_RUN_NUMBER" ]]; then
             echo "::error::APK build numbers differ or are not the CI run number."
             exit 1
           fi
           {
             echo "### Stable APK signing verified"
             echo "- Public and internal QA share SHA-256 certificate: \`$qa_cert\`"
-            echo "- Both use Android versionCode: $qa_version"
+            echo "- All 16 APKs share the signing identity and Android versionCode: $qa_version"
+            echo "- Controlled benchmark APK: NOT FOR RELEASE"
             echo "- Commit: $GITHUB_SHA"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -557,6 +574,14 @@ jobs:
         with:
           name: balloon-burst-internal-qa-apk
           path: artifacts/balloon-burst-internal-qa.apk
+          if-no-files-found: error
+
+      - name: Upload TJ-45O-B controlled benchmark QA APK (NOT FOR RELEASE)
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/upload-artifact@v4
+        with:
+          name: balloon-burst-internal-qa-benchmark-apk
+          path: artifacts/balloon-burst-internal-qa-benchmark.apk
           if-no-files-found: error
 
       - name: Remove temporary signing keystore
