@@ -54,6 +54,7 @@ class GameScreen extends StatefulWidget {
   final BalloonSpawner spawner;
   final TJEngine engine;
   final QaBenchmarkSession? benchmarkSession;
+  final VoidCallback? onBenchmarkCompleted;
   final VoidCallback onRequestDebug;
   final VoidCallback onMainMenu;
   final SkywardLevelRun? skywardRun;
@@ -67,6 +68,7 @@ class GameScreen extends StatefulWidget {
     required this.spawner,
     required this.engine,
     this.benchmarkSession,
+    this.onBenchmarkCompleted,
     required this.onRequestDebug,
     required this.onMainMenu,
     this.skywardRun,
@@ -137,6 +139,7 @@ class _GameScreenState extends State<GameScreen>
         microseconds: _benchmarkLogicalNowMicros(),
       ));
   bool _benchmarkTickerEnabled = true;
+  bool _benchmarkCompletionScheduled = false;
   Size _lastSize = Size.zero;
 
   bool _showHud = false;
@@ -231,7 +234,11 @@ class _GameScreenState extends State<GameScreen>
   /// These counters are independent of game ticker callback-gap counters.
   void _onFlutterTimings(List<FrameTiming> timings) {
     final stats = _qaFlutterTimings;
-    if (stats == null || _isRunEnded || _isLifecyclePaused ||
+    // Do not accept timing batches delivered after bounded completion.
+    // Late delivery can include pre-end frames; this is a receipt cutoff,
+    // not a claim that all submitted raster frames have completed.
+    if (stats == null || _benchmarkCompletionScheduled ||
+        _isRunEnded || _isLifecyclePaused ||
         _resumeGraceUntil != null) return;
 
     for (final timing in timings) {
@@ -741,7 +748,7 @@ class _GameScreenState extends State<GameScreen>
   }
 
   void _resumeFromLifecyclePause() {
-    if (!_isLifecyclePaused || _isRunEnded) {
+    if (_benchmarkCompletionScheduled || !_isLifecyclePaused || _isRunEnded) {
       return;
     }
 
@@ -774,7 +781,7 @@ class _GameScreenState extends State<GameScreen>
   }
 
   void _resumeFromNativeLifecycleSilently() {
-    if (_isRunEnded) return;
+    if (_benchmarkCompletionScheduled || _isRunEnded) return;
 
     _qaSchedulerStats?.markLifecycle('nativeSilentResume');
     QaFrameRequestBinding.active?.stats.markLifecycle();
@@ -818,6 +825,7 @@ class _GameScreenState extends State<GameScreen>
 
   void _onTick(Duration elapsed) {
     final benchmark = widget.benchmarkSession;
+    if (_benchmarkCompletionScheduled) return;
     if (benchmark != null && benchmark.isDisposed) {
       benchmark.clock.stop();
       return;
@@ -829,6 +837,7 @@ class _GameScreenState extends State<GameScreen>
     if (_isRunEnded) {
       benchmark?.clock.stop();
       _syncQaRunEvidence();
+      if (_finishBoundedBenchmark()) return;
       _lastTime = elapsed;
       _maybeSubmitLeaderboard();
       if (mounted) setState(() {});
@@ -940,6 +949,7 @@ class _GameScreenState extends State<GameScreen>
         ? _updateGameplayStep(dt)
         : _advanceBenchmarkGameplay(benchmark, elapsed);
     if (!continueFrame) {
+      if (_finishBoundedBenchmark()) return;
       if (mounted) setState(() {});
       return;
     }
@@ -962,7 +972,28 @@ class _GameScreenState extends State<GameScreen>
         precedingTickerHitch: isPerfHitch,
       );
     }
+    if (_finishBoundedBenchmark()) return;
     setState(() {});
+  }
+
+  /// Freeze bounded workload ticking and notify the route once, after the
+  /// current frame's synchronous build/paint work. Natural termination may
+  /// finish before the target; the clock retains that distinction.
+  bool _finishBoundedBenchmark() {
+    final session = widget.benchmarkSession;
+    if (session == null || session.clock.targetSteps == null ||
+        !session.clock.isStopped || session.isDisposed) return false;
+    if (_benchmarkCompletionScheduled) return true;
+    _benchmarkCompletionScheduled = true;
+    _ticker.stop();
+    _syncQaRunEvidence();
+    if (mounted) setState(() {});
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || session.isDisposed ||
+          !identical(widget.benchmarkSession, session)) return;
+      widget.onBenchmarkCompleted?.call();
+    });
+    return true;
   }
 
   /// Uses the session-owned clock, never the clamped production delta.
