@@ -149,6 +149,112 @@ void main() {
     Map<String, Object?> section(Map<String, Object?> report, String name) =>
         report[name]! as Map<String, Object?>;
 
+    test('bounded session rejects invalid target without player side effects',
+        () async {
+      final audioBefore = AudioPlayerService.diagnosticSummary;
+      for (final target in [0, -1]) {
+        await expectLater(
+          QaBenchmarkSession.create(targetSteps: target),
+          throwsArgumentError,
+        );
+        expect(AudioPlayerService.diagnosticSummary, audioBefore);
+        await expectStorageUnchanged();
+      }
+    });
+
+    test('bounded sessions own independent targets and immutable evidence',
+        () async {
+      final first = await QaBenchmarkSession.create(
+          autoTapMode: AutoTapMode.clean, targetSteps: 2);
+      sessions.add(first);
+      final second = await QaBenchmarkSession.create(
+          autoTapMode: AutoTapMode.human, targetSteps: 7);
+      sessions.add(second);
+      final open = await fresh();
+      expect(first.clock, isNot(same(second.clock)));
+      expect(first.clock, isNot(same(open.clock)));
+      final initial = first.captureEvidence();
+      final initialJson = jsonEncode(initial);
+      expect(initial['schemaVersion'], 1);
+      expect(section(initial, 'clock')['targetSteps'], 2);
+      expect(section(initial, 'clock')['targetReached'], isFalse);
+      expect(section(initial, 'clock')['stopped'], isFalse);
+      expect(section(open.captureEvidence(), 'clock')
+          .containsKey('targetSteps'), isFalse);
+      expect(section(open.captureEvidence(), 'clock')
+          .containsKey('targetReached'), isFalse);
+      first.clock.advance(const Duration(milliseconds: 50), (_, __) {});
+      final completed = first.captureEvidence();
+      expect(section(completed, 'clock'), {
+        'stepsPerSecond': 60,
+        'maxStepsPerFrame': 4,
+        'completedSteps': 2,
+        'logicalElapsedMilliseconds': 33,
+        'pendingSteps': 1,
+        'catchUpLimitHits': 0,
+        'workloadValid': true,
+        'stopped': true,
+        'targetSteps': 2,
+        'targetReached': true,
+      });
+      expect(jsonDecode(jsonEncode(completed)), equals(completed));
+      expect(() => section(completed, 'clock')['targetSteps'] = 99,
+          throwsUnsupportedError);
+      expect(jsonEncode(initial), initialJson);
+      second.clock.advance(const Duration(milliseconds: 50), (_, __) {});
+      second.clock.stop();
+      final early = section(second.captureEvidence(), 'clock');
+      expect(early['targetSteps'], 7);
+      expect(early['completedSteps'], 3);
+      expect(early['targetReached'], isFalse);
+      expect(early['stopped'], isTrue);
+      expect(early['workloadValid'], isTrue);
+      first.dispose();
+      expect(first.captureEvidence(), equals(completed));
+      expect(open.clock.completedSteps, 0);
+      expect(open.clock.isStopped, isFalse);
+      expect(second.clock.completedSteps, 3);
+      expect(first.engine.wallet.balance, 0);
+      expect(second.engine.wallet.balance, 0);
+      await expectStorageUnchanged();
+    });
+
+    test('bounded evidence distinguishes overload from callback failure',
+        () async {
+      final overloaded = await QaBenchmarkSession.create(targetSteps: 2);
+      sessions.add(overloaded);
+      overloaded.clock.advance(const Duration(milliseconds: 100), (_, __) {});
+      final evidence = overloaded.captureEvidence();
+      final clock = section(evidence, 'clock');
+      expect(clock['targetSteps'], 2);
+      expect(clock['targetReached'], isTrue);
+      expect(clock['completedSteps'], 2);
+      expect(clock['pendingSteps'], 4);
+      expect(clock['catchUpLimitHits'], 1);
+      expect(clock['workloadValid'], isFalse);
+      expect(clock['stopped'], isTrue);
+      expect(jsonDecode(jsonEncode(evidence)), equals(evidence));
+
+      final failed = await QaBenchmarkSession.create(targetSteps: 2);
+      sessions.add(failed);
+      expect(() => failed.clock.advance(const Duration(milliseconds: 50),
+          (_, index) {
+        if (index == 2) throw StateError('staged endpoint failure');
+      }), throwsStateError);
+      failed.clock.stop();
+      final failedEvidence = failed.captureEvidence();
+      final failedClock = section(failedEvidence, 'clock');
+      expect(failedClock['targetSteps'], 2);
+      expect(failedClock['targetReached'], isFalse);
+      expect(failedClock['completedSteps'], 1);
+      expect(failedClock['pendingSteps'], 2);
+      expect(failedClock['catchUpLimitHits'], 0);
+      expect(failedClock['workloadValid'], isFalse);
+      expect(failedClock['stopped'], isTrue);
+      expect(jsonDecode(jsonEncode(failedEvidence)), equals(failedEvidence));
+      await expectStorageUnchanged();
+    });
+
     test('benchmark evidence serializes all modes and immutable configuration',
         () async {
       final audioBefore = AudioPlayerService.diagnosticSummary;
@@ -657,6 +763,64 @@ void main() {
       expect(session.clock.workloadValid, isTrue);
       expect(session.gameState.autoTapEnabled, isFalse);
     }
+
+    testWidgets('mounted bounded gameplay stops at exact endpoint across schedules',
+        (tester) async {
+      const target = 181;
+      final audioBefore = AudioPlayerService.diagnosticSummary;
+      for (final mode in <AutoTapMode?>[null, AutoTapMode.clean]) {
+        Map<String, Object?>? referenceGameplay;
+        for (final interval in [20, 50]) {
+          final session = await QaBenchmarkSession.create(
+              autoTapMode: mode, targetSteps: target);
+          sessions.add(session);
+          await tester.pumpWidget(benchmarkGame(session));
+          await tester.pump();
+          expectMountedSteps(session, 0);
+          var frames = 0;
+          while (!session.clock.isStopped && frames < 200) {
+            await tester.pump(Duration(milliseconds: interval));
+            frames++;
+          }
+          expect(session.clock.targetReached, isTrue);
+          expect(session.clock.isStopped, isTrue);
+          expect(session.clock.completedSteps, target);
+          expect(session.clock.elapsedMilliseconds, target * 1000 ~/ 60);
+          expect(session.clock.workloadValid, isTrue);
+          expect(session.clock.catchUpLimitHits, 0);
+          expect(session.gameState.framesSinceStart, target);
+          expect(session.engine.difficulty.elapsed, closeTo(target / 60, 1e-9));
+          expect(session.engine.runLifecycle.state, RunState.running);
+          final evidence = session.captureEvidence();
+          final clock = section(evidence, 'clock');
+          final gameplay = section(evidence, 'gameplay');
+          expect(clock['targetSteps'], target);
+          expect(clock['targetReached'], isTrue);
+          expect(gameplay['gameplayUpdates'], target);
+          expect(gameplay['endReason'], isNull);
+          if (referenceGameplay == null) {
+            referenceGameplay = gameplay;
+          } else {
+            expect(gameplay, equals(referenceGameplay));
+          }
+          // GameScreen may still receive physical ticks until automatic
+          // report integration. No further logical gameplay may execute.
+          await tester.pump(const Duration(milliseconds: 50));
+          await tester.pump(const Duration(milliseconds: 50));
+          expect(section(session.captureEvidence(), 'clock'), equals(clock));
+          expect(section(session.captureEvidence(), 'gameplay'), equals(gameplay));
+          expect(session.engine.wallet.balance, 0);
+          expect(session.engine.lastRunReward, isNull);
+          expect(session.engine.leaderboard.entries, isEmpty);
+          await tester.pumpWidget(const SizedBox.shrink());
+          expect(session.clock.completedSteps, target);
+          expect(session.clock.targetReached, isTrue);
+          expect(tester.takeException(), isNull);
+          expect(AudioPlayerService.diagnosticSummary, audioBefore);
+          await expectStorageUnchanged();
+        }
+      }
+    });
 
     testWidgets('main menu workload cancellation rejects duplicate launches',
         (tester) async {
