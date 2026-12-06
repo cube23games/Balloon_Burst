@@ -2172,7 +2172,8 @@ class _GameScreenState extends State<GameScreen>
                       ? widget.onSkywardNext
                       : null,
                 ),
-              if (!_isSkyward && _isRunEnded && summary != null)
+              if (widget.benchmarkSession == null &&
+                  !_isSkyward && _isRunEnded && summary != null)
                 RunEndOverlay(
                   state: RunEndState.fromSummary(summary),
                   onReplay: _replay,
@@ -2187,6 +2188,41 @@ class _GameScreenState extends State<GameScreen>
                     );
                   },
                   engine: widget.engine,
+                ),
+              if (widget.benchmarkSession != null && _isRunEnded)
+                Positioned.fill(
+                  child: ColoredBox(
+                    color: const Color(0xE6000000),
+                    child: Center(
+                      child: Material(
+                        color: Colors.transparent,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Text(
+                              'QA BENCHMARK ENDED',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 24,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              summary?.endReason.name ?? 'ended',
+                              style: const TextStyle(color: Colors.white70),
+                            ),
+                            const SizedBox(height: 20),
+                            ElevatedButton(
+                              key: const ValueKey('qa-benchmark-finish'),
+                              onPressed: _returnToMainMenu,
+                              child: const Text('FINISH BENCHMARK'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               if (_reviveFlashActive)
                 Positioned.fill(
