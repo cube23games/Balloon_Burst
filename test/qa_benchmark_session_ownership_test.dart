@@ -894,6 +894,148 @@ void main() {
       await expectStorageUnchanged();
     });
 
+    testWidgets('benchmark report stops active run and copies exact frozen JSON',
+        (tester) async {
+      final navigatorKey = GlobalKey<NavigatorState>();
+      final normalEngine = TJEngine();
+      await normalEngine.loadAll();
+      final audioBefore = AudioPlayerService.diagnosticSummary;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final copied = <String>[];
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied.add((call.arguments as Map)['text'] as String);
+        }
+        return null;
+      });
+      addTearDown(() =>
+          messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      await tester.pumpWidget(routeHost(navigatorKey));
+      pushBenchmark(navigatorKey, mode: AutoTapMode.clean);
+      await pumpRouteEntrance(tester);
+      final session = tester.widget<GameScreen>(find.byType(GameScreen))
+          .benchmarkSession!;
+      expect(session.engine.runLifecycle.state, RunState.running);
+      expect(session.clock.completedSteps, greaterThan(0));
+      expect(session.clock.isStopped, isFalse);
+      final stop = find.byKey(const ValueKey('qa-benchmark-stop-report'));
+      final reportFinder =
+          find.byKey(const ValueKey('qa-benchmark-report-json'));
+      final copy = find.byKey(const ValueKey('qa-benchmark-copy-report'));
+      final staleStop = tester.widget<ElevatedButton>(stop).onPressed!;
+      final steps = session.clock.completedSteps;
+      final expected = session.captureEvidence();
+      await tester.tap(stop);
+      expect(session.clock.isStopped, isTrue);
+      staleStop();
+      await tester.pump();
+      expect(find.byType(GameScreen), findsNothing);
+      expect(find.text('QA BENCHMARK REPORT'), findsOneWidget);
+      expect(stop, findsNothing);
+      expect(session.isDisposed, isFalse);
+      final json = tester.widget<SelectableText>(reportFinder).data!;
+      final report = jsonDecode(json) as Map<String, dynamic>;
+      expect(report, equals({
+        ...expected,
+        'clock': {...section(expected, 'clock'), 'stopped': true},
+        'captureReason': 'operatorStopped',
+      }));
+      expect(section(report, 'gameplay')['runState'], 'running');
+      expect(section(report, 'gameplay')['endReason'], isNull);
+      expect(section(report, 'clock')['completedSteps'], steps);
+      await tester.pump(const Duration(seconds: 5));
+      expect(session.clock.completedSteps, steps);
+      expect(tester.widget<SelectableText>(reportFinder).data, json);
+      await tester.tap(copy);
+      await tester.pump();
+      expect(copied, [json]);
+      expect(find.text('Benchmark report copied'), findsOneWidget);
+      expect(session.clock.completedSteps, steps);
+      expect(tester.widget<SelectableText>(reportFinder).data, json);
+      await tester.tap(find.byKey(const ValueKey('qa-benchmark-report-finish')));
+      await tester.pumpAndSettle();
+      expect(find.text('QA route test host'), findsOneWidget);
+      expect(find.byType(QaBenchmarkScreen), findsNothing);
+      expect(session.isDisposed, isTrue);
+      expect(session.clock.completedSteps, steps);
+      expect(session.engine.lastRunReward, isNull);
+      expect(session.engine.wallet.balance, 0);
+      expect(normalEngine.wallet.balance, 4720);
+      expect(AudioPlayerService.diagnosticSummary, audioBefore);
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
+
+    testWidgets('benchmark terminal report preserves reason and retries clipboard',
+        (tester) async {
+      final navigatorKey = GlobalKey<NavigatorState>();
+      final audioBefore = AudioPlayerService.diagnosticSummary;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final attempted = <String>[];
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          attempted.add((call.arguments as Map)['text'] as String);
+          if (attempted.length == 1) {
+            throw PlatformException(code: 'test-clipboard-unavailable');
+          }
+        }
+        return null;
+      });
+      addTearDown(() =>
+          messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      await tester.pumpWidget(routeHost(navigatorKey));
+      pushBenchmark(navigatorKey);
+      await pumpRouteEntrance(tester);
+      final session = tester.widget<GameScreen>(find.byType(GameScreen))
+          .benchmarkSession!;
+      session.spawner.totalPops = 500;
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(session.clock.isStopped, isTrue);
+      final summary = session.engine.runLifecycle.latestSummary;
+      expect(summary?.endReason, EndReason.victory);
+      final steps = session.clock.completedSteps;
+      final expected = session.captureEvidence();
+      await tester.tap(find.byKey(const ValueKey('qa-benchmark-stop-report')));
+      await tester.pump();
+      expect(find.byType(GameScreen), findsNothing);
+      final reportFinder =
+          find.byKey(const ValueKey('qa-benchmark-report-json'));
+      final copy = find.byKey(const ValueKey('qa-benchmark-copy-report'));
+      final json = tester.widget<SelectableText>(reportFinder).data!;
+      expect(jsonDecode(json), equals({
+        ...expected,
+        'captureReason': 'terminalRun',
+      }));
+      await tester.tap(copy);
+      await tester.pumpAndSettle();
+      expect(attempted, [json]);
+      expect(find.text('Unable to copy report — select text or retry'),
+          findsOneWidget);
+      expect(tester.widget<ElevatedButton>(copy).onPressed, isNotNull);
+      expect(tester.widget<SelectableText>(reportFinder).data, json);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      await tester.tap(copy);
+      await tester.pumpAndSettle();
+      expect(attempted, [json, json]);
+      expect(find.text('Benchmark report copied'), findsOneWidget);
+      expect(tester.widget<SelectableText>(reportFinder).data, json);
+      expect(session.clock.completedSteps, steps);
+      expect(session.engine.runLifecycle.latestSummary, same(summary));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('QA route test host'), findsOneWidget);
+      expect(session.isDisposed, isTrue);
+      expect(session.clock.completedSteps, steps);
+      expect(session.engine.lastRunReward, isNull);
+      expect(session.engine.leaderboard.entries, isEmpty);
+      expect(AudioPlayerService.diagnosticSummary, audioBefore);
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
+
     testWidgets('mounted benchmark excludes repeated muted ticker intervals',
         (tester) async {
       final session = await fresh();
