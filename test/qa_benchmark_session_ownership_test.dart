@@ -1,4 +1,9 @@
+import 'dart:convert';
+
 import 'package:balloon_burst/debug/auto_tap/auto_tap_controller.dart';
+import 'package:balloon_burst/debug/frame_gap_stats.dart';
+import 'package:balloon_burst/game/qa_gradient_balloon_glow.dart';
+import 'package:balloon_burst/game/qa_tight_aura_glow.dart';
 import 'package:balloon_burst/debug/qa_benchmark_flags.dart';
 import 'package:balloon_burst/debug/qa_benchmark_session.dart';
 import 'package:balloon_burst/game/game_state.dart';
@@ -141,6 +146,132 @@ void main() {
       await expectStorageUnchanged();
     });
   } else {
+    Map<String, Object?> section(Map<String, Object?> report, String name) =>
+        report[name]! as Map<String, Object?>;
+
+    test('benchmark evidence serializes all modes and immutable configuration',
+        () async {
+      final audioBefore = AudioPlayerService.diagnosticSummary;
+      for (final mode in <AutoTapMode?>[null, ...AutoTapMode.values]) {
+        final session = await QaBenchmarkSession.create(autoTapMode: mode);
+        sessions.add(session);
+        // Legacy mutable input settings must not mislabel the workload.
+        session.gameState.autoTapEnabled = mode == null;
+        session.gameState.autoTapModeIndex = mode == AutoTapMode.fail ? 0 : 2;
+        final report = session.captureEvidence();
+        expect(report.keys.toSet(),
+            {'schemaVersion', 'workload', 'clock', 'gameplay', 'diagnostics'});
+        expect(report['schemaVersion'], 1);
+        expect(section(report, 'workload'), {
+          'mode': mode?.name ?? 'passive',
+          'spawnSeed': 45001,
+          'autoTapSeed': mode == null ? null : 45002,
+          'glowRenderer': QaTightAuraGlow.enabled
+              ? QaTightAuraGlow.variant
+              : QaGradientBalloonGlow.variant,
+          'audioPolicy': 'silent',
+          'surgeHapticsAllowed': false,
+        });
+        expect(section(report, 'clock'), {
+          'stepsPerSecond': 60,
+          'maxStepsPerFrame': 4,
+          'completedSteps': 0,
+          'logicalElapsedMilliseconds': 0,
+          'pendingSteps': 0,
+          'catchUpLimitHits': 0,
+          'workloadValid': true,
+          'stopped': false,
+        });
+        final diagnostics = section(report, 'diagnostics');
+        expect(diagnostics['performanceHitches'], 0);
+        for (final field in [
+          'paintCost', 'frameGaps', 'flutterFrameTiming',
+          'gameUpdateTiming', 'framePhaseSlow', 'uiBuild', 'frameScheduler',
+        ]) {
+          expect(diagnostics.containsKey(field), isTrue);
+          expect(diagnostics[field], isNull);
+        }
+        expect(jsonDecode(jsonEncode(report)), equals(report));
+        expect(() => report['schemaVersion'] = 2, throwsUnsupportedError);
+        for (final name in ['workload', 'clock', 'gameplay', 'diagnostics']) {
+          expect(() => section(report, name)['injected'] = true,
+              throwsUnsupportedError);
+        }
+        expect(session.clock.completedSteps, 0);
+        expect(session.engine.wallet.balance, 0);
+        expect(AudioPlayerService.diagnosticSummary, audioBefore);
+        await expectStorageUnchanged();
+      }
+    });
+
+    test('benchmark evidence preserves invalid clock and diagnostic history',
+        () async {
+      final session = await fresh();
+      final stats = FrameGapStats();
+      session.gameState.qaFrameGapStats = stats;
+      stats.record(rawDeltaSeconds: 0.05, runSeconds: 2.0);
+      session.gameState.perfHitchCount = 1;
+      session.spawner.totalPops = 12;
+      session.gameState.framesSinceStart = 3;
+      session.clock.advance(const Duration(milliseconds: 50), (_, __) {});
+      final before = session.captureEvidence();
+      final encoded = jsonEncode(before);
+      expect(section(before, 'clock')['completedSteps'], 3);
+      expect(section(before, 'clock')['workloadValid'], isTrue);
+      expect(section(before, 'gameplay')['spawnerTotalPops'], 12);
+      expect(section(before, 'diagnostics')['frameGaps'], stats.reportFields);
+      expect(section(before, 'diagnostics')['performanceHitches'], 1);
+
+      // Six steps arrive; only four execute, leaving two in backlog.
+      session.clock.advance(const Duration(milliseconds: 100), (_, __) {});
+      stats.record(rawDeltaSeconds: 0.1, runSeconds: 3.0);
+      session.gameState.perfHitchCount = 2;
+      session.spawner.totalPops = 13;
+      session.gameState.framesSinceStart = 7;
+      session.clock.stop();
+      final after = session.captureEvidence();
+      expect(section(after, 'clock'), {
+        'stepsPerSecond': 60,
+        'maxStepsPerFrame': 4,
+        'completedSteps': 7,
+        'logicalElapsedMilliseconds': 116,
+        'pendingSteps': 2,
+        'catchUpLimitHits': 1,
+        'workloadValid': false,
+        'stopped': true,
+      });
+      expect(section(after, 'gameplay')['spawnerTotalPops'], 13);
+      expect(section(after, 'gameplay')['gameplayUpdates'], 7);
+      expect(section(after, 'diagnostics')['frameGaps'], stats.reportFields);
+      expect(section(after, 'diagnostics')['performanceHitches'], 2);
+      expect(jsonEncode(before), encoded);
+      expect(jsonDecode(jsonEncode(after)), equals(after));
+      session.dispose();
+      expect(session.captureEvidence(), equals(after));
+      expect(jsonEncode(before), encoded);
+      await expectStorageUnchanged();
+    });
+
+    test('benchmark evidence marks failed callback invalid without cap hit',
+        () async {
+      final session = await fresh();
+      expect(
+        () => session.clock.advance(const Duration(milliseconds: 20),
+            (_, __) => throw StateError('staged simulation failure')),
+        throwsStateError,
+      );
+      session.clock.stop();
+      final report = session.captureEvidence();
+      final clock = section(report, 'clock');
+      expect(clock['completedSteps'], 0);
+      expect(clock['pendingSteps'], 1);
+      expect(clock['catchUpLimitHits'], 0);
+      expect(clock['workloadValid'], isFalse);
+      expect(clock['stopped'], isTrue);
+      expect(jsonDecode(jsonEncode(report)), equals(report));
+      await expectStorageUnchanged();
+    });
+
     test('enabled session starts fresh with isolated persistence managers',
         () async {
       final session = await fresh();
@@ -1016,6 +1147,21 @@ void main() {
         await tester.pump();
         expect(exits, 1);
         expectFrozen();
+        final evidence = session.captureEvidence();
+        final gameplay = section(evidence, 'gameplay');
+        final snapshot = session.engine.runLifecycle.getSnapshot();
+        expect(gameplay['runState'], 'ended');
+        expect(gameplay['endReason'], reason.name);
+        expect(gameplay['score'], snapshot.score);
+        expect(gameplay['pops'], snapshot.pops);
+        expect(gameplay['misses'], snapshot.misses);
+        expect(gameplay['escapes'], snapshot.escapes);
+        expect(gameplay['accuracy01'], snapshot.accuracy01);
+        expect(gameplay['gameplayUpdates'], expectedUpdates);
+        expect(section(evidence, 'clock')['completedSteps'], expectedSteps);
+        expect(section(evidence, 'clock')['pendingSteps'], expectedBacklog);
+        expect(section(evidence, 'clock')['stopped'], isTrue);
+        expect(jsonDecode(jsonEncode(evidence)), equals(evidence));
         await tester.pumpWidget(const SizedBox.shrink());
         // Verify the completed run stays frozen after its owner unmounts.
         await tester.pump(const Duration(seconds: 2));
