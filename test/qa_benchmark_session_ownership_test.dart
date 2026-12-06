@@ -7,6 +7,8 @@ import 'package:balloon_burst/debug/debug_controller.dart';
 import 'package:balloon_burst/tj_engine/engine/tj_engine.dart';
 import 'package:balloon_burst/audio/audio_player.dart';
 import 'package:balloon_burst/screens/game_screen.dart';
+import 'package:balloon_burst/screens/game/effects/lightning_painter.dart';
+import 'package:balloon_burst/screens/game/effects/world_surge_pulse.dart';
 import 'package:balloon_burst/screens/game/render/game_canvas.dart';
 import 'package:balloon_burst/screens/game/intro/carnival_intro_overlay.dart';
 import 'package:balloon_burst/gameplay/balloon.dart';
@@ -889,6 +891,189 @@ void main() {
       expect(session.clock.isStopped, isTrue);
       expect(tester.takeException(), isNull);
       await expectStorageUnchanged();
+    });
+
+    testWidgets('logical surge boundaries and reset use only supplied time',
+        (tester) async {
+      var now = 1000000;
+      var seedCalls = 0;
+      final surge = WorldSurgePulse(
+        vsync: const TestVSync(),
+        audioEnabled: false,
+        hapticsAllowed: false,
+        logicalNowMicros: () => now,
+        nextLightningSeed: () => 45004 + ++seedCalls,
+      );
+      addTearDown(surge.dispose);
+      void trigger() => surge.maybeTrigger(
+            totalPops: BalloonSpawner.world2Pops - 3,
+            currentWorld: 1,
+            world2Pops: BalloonSpawner.world2Pops,
+            world3Pops: BalloonSpawner.world3Pops,
+            world4Pops: BalloonSpawner.world4Pops,
+          );
+      expect(surge.isLightningActive, isFalse);
+      expect(surge.showNextWorldColor, isFalse);
+      surge.setHapticsEnabled(true);
+      expect(surge.hapticsEnabled, isFalse);
+      trigger();
+      expect(surge.lightningSeed, 45005);
+      expect(surge.lightningT, 0);
+      expect(surge.isLightningActive, isTrue);
+      expect(surge.showNextWorldColor, isTrue);
+      await tester.pump(const Duration(seconds: 2));
+      expect(surge.lightningT, 0);
+      expect(surge.showNextWorldColor, isTrue);
+
+      now = 1080000;
+      expect(surge.shakeYOffset, closeTo(11.0, 1e-9));
+      now = 1159999;
+      expect(surge.shakeYOffset, greaterThan(0.00001));
+      now = 1160000;
+      expect(surge.shakeYOffset, closeTo(0, 1e-9));
+      now = 1219999;
+      expect(surge.isPulseActive, isTrue);
+      expect(surge.pulseOpacity, greaterThan(0));
+      now = 1220000;
+      expect(surge.isPulseActive, isFalse);
+      expect(surge.showNextWorldColor, isFalse);
+      expect(surge.pulseOpacity, 0);
+      now = 1519999;
+      expect(surge.isLightningActive, isTrue);
+      expect(surge.lightningT, closeTo(519999 / 520000, 1e-12));
+      now = 1520000;
+      expect(surge.isLightningActive, isFalse);
+      expect(surge.lightningT, 0);
+      trigger();
+      expect(seedCalls, 1, reason: 'Same world cannot trigger twice');
+      surge.reset();
+      expect(surge.isLightningActive, isFalse);
+      expect(surge.isPulseActive, isFalse);
+      expect(surge.lightningSeed, 1);
+      trigger();
+      expect(seedCalls, 2);
+      expect(surge.lightningSeed, 45006);
+      expect(surge.lightningT, 0);
+      expect(surge.isLightningActive, isTrue);
+    });
+
+    testWidgets('mounted surge matches frame schedules at all world thresholds',
+        (tester) async {
+      final originalMuted = AudioPlayerService.muted;
+      addTearDown(() => AudioPlayerService.setMuted(originalMuted));
+      AudioPlayerService.setMuted(false);
+      final audioBefore = AudioPlayerService.diagnosticSummary;
+      final finder = find.byType(GameCanvas);
+      final painterFinder = find.byWidgetPredicate((widget) =>
+          widget is CustomPaint && widget.painter is LightningPainter);
+
+      Future<List<List<Object>>> replaySurges(List<int> partition,
+          {bool interrupt = false}) async {
+        expect(partition.fold<int>(0, (a, b) => a + b), 50000);
+        final session = await fresh();
+        await tester.pumpWidget(benchmarkGame(session));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expectMountedSteps(session, 3);
+        final surge = tester.widget<GameCanvas>(finder).surge;
+        final evidence = <List<Object>>[];
+        final seeds = <int>[];
+        surge.setHapticsEnabled(true);
+        expect(surge.hapticsEnabled, isFalse);
+        expect(surge.isLightningActive, isFalse);
+        expect(painterFinder, findsNothing);
+
+        List<Object> snapshot() => [
+              session.clock.completedSteps,
+              surge.lightningSeed,
+              surge.showNextWorldColor,
+              surge.isPulseActive,
+              surge.pulseOpacity,
+              surge.shakeYOffset,
+              surge.isLightningActive,
+              surge.lightningT,
+              surge.lightningDarkenOpacity,
+              surge.lightningFlashOpacity,
+              surge.lightningShakeAmp,
+            ];
+
+        for (final threshold in [
+          BalloonSpawner.world2Pops - 3,
+          BalloonSpawner.world3Pops - 4,
+          BalloonSpawner.world4Pops - 5,
+        ]) {
+          // Stage the existing spawner threshold; let the mounted game
+          // tick trigger its own surge, not a direct call to the effect.
+          session.spawner.totalPops = threshold;
+          final start = session.clock.completedSteps + 1;
+          await tester.pump(const Duration(microseconds: 16667));
+          expectMountedSteps(session, start);
+          expect(surge.isLightningActive, isTrue);
+          expect(surge.isPulseActive, isTrue);
+          expect(surge.lightningT, 0);
+          expect(surge.pulseOpacity, 0.34);
+          seeds.add(surge.lightningSeed);
+          evidence.add(snapshot());
+          expect(painterFinder, findsNothing);
+
+          for (var block = 1; block <= 12; block++) {
+            for (final us in partition) {
+              await tester.pump(Duration(microseconds: us));
+            }
+            final ageMs = block * 50;
+            expectMountedSteps(session, start + block * 3);
+            expect(surge.lightningSeed, seeds.last);
+            expect(surge.showNextWorldColor, ageMs < 220);
+            expect(surge.isPulseActive, ageMs < 220);
+            expect(surge.isLightningActive, ageMs < 520);
+            expect(surge.lightningT,
+                closeTo(ageMs < 520 ? ageMs / 520 : 0.0, 1e-9));
+            if (ageMs >= 160) {
+              expect(surge.shakeYOffset, closeTo(0, 1e-9));
+            }
+            if (ageMs >= 220) expect(surge.pulseOpacity, 0);
+            if (ageMs < 520) {
+              expect(painterFinder, findsOneWidget);
+              final painter =
+                  tester.widget<CustomPaint>(painterFinder).painter!
+                      as LightningPainter;
+              expect(painter.t, surge.lightningT);
+              expect(painter.seed, seeds.last);
+              expect(painter.currentWorld, session.spawner.currentWorld);
+            } else {
+              expect(painterFinder, findsNothing);
+            }
+            final before = snapshot();
+            evidence.add(before);
+            if (interrupt && block == 2) {
+              await tester.pumpWidget(benchmarkGame(session, enabled: false));
+              await tester.pump(const Duration(seconds: 3));
+              expectMountedSteps(session, start + block * 3);
+              expect(snapshot(), equals(before));
+              await tester.pumpWidget(benchmarkGame(session));
+              await tester.pump();
+              expectMountedSteps(session, start + block * 3);
+              expect(snapshot(), equals(before));
+            }
+          }
+        }
+        expect(seeds.toSet().length, 3);
+        expect(session.engine.runLifecycle.state, RunState.running);
+        expect(session.engine.wallet.balance, 0);
+        expect(AudioPlayerService.diagnosticSummary, audioBefore);
+        await tester.pumpWidget(const SizedBox.shrink());
+        expect(session.clock.isStopped, isTrue);
+        expect(tester.takeException(), isNull);
+        await expectStorageUnchanged();
+        return evidence;
+      }
+
+      final fast = await replaySurges(List<int>.filled(5, 10000));
+      final slow = await replaySurges([50000], interrupt: true);
+      final irregular = await replaySurges([1000, 17000, 32000],
+          interrupt: true);
+      expect(slow, equals(fast));
+      expect(irregular, equals(fast));
     });
 
     for (final mode in AutoTapMode.values) {
