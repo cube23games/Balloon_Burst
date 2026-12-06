@@ -16,6 +16,9 @@ class WorldSurgePulse {
   final AnimationController _pulseCtrl;
   final AnimationController _shakeCtrl;
   final AnimationController _lightningCtrl;
+  final bool _audioEnabled;
+  final bool _hapticsAllowed;
+  final int Function() _nextLightningSeed;
 
   int _lastSurgeWorld = 0;
   bool _invertColors = false;
@@ -32,7 +35,13 @@ class WorldSurgePulse {
   WorldSurgePulse({
     required TickerProvider vsync,
     bool hapticsEnabled = true,
-  })  : _pulseCtrl = AnimationController(
+    bool audioEnabled = true,
+    bool hapticsAllowed = true,
+    int Function()? nextLightningSeed,
+  })  : _audioEnabled = audioEnabled,
+        _hapticsAllowed = hapticsAllowed,
+        _nextLightningSeed = nextLightningSeed ?? _wallClockLightningSeed,
+        _pulseCtrl = AnimationController(
           vsync: vsync,
           duration: const Duration(milliseconds: 220),
         ),
@@ -44,7 +53,7 @@ class WorldSurgePulse {
           vsync: vsync,
           duration: const Duration(milliseconds: 520),
         ) {
-    _hapticsEnabled = hapticsEnabled;
+    _hapticsEnabled = hapticsEnabled && _hapticsAllowed;
 
     // ✅ Listener added ONCE (fixes stacking)
     _pulseCtrl.addStatusListener((status) {
@@ -62,6 +71,8 @@ class WorldSurgePulse {
     });
   }
 
+  static int _wallClockLightningSeed() => DateTime.now().microsecondsSinceEpoch;
+
   void dispose() {
     _pulseCtrl.dispose();
     _shakeCtrl.dispose();
@@ -70,7 +81,7 @@ class WorldSurgePulse {
 
   /// 🔑 Toggle-ready haptics (UI can call this later)
   void setHapticsEnabled(bool enabled) {
-    _hapticsEnabled = enabled;
+    _hapticsEnabled = enabled && _hapticsAllowed;
   }
 
   bool get hapticsEnabled => _hapticsEnabled;
@@ -106,7 +117,9 @@ class WorldSurgePulse {
     if (triggerAt != null && totalPops == triggerAt) {
       _lastSurgeWorld = currentWorld;
 
-      AudioPlayerService.playSurge(); // 🔊 anticipation cue
+      if (_audioEnabled) {
+        AudioPlayerService.playSurge(); // 🔊 anticipation cue
+      }
 
       // Haptic bump (toggle-ready, default ON)
       if (_hapticsEnabled) {
@@ -126,7 +139,7 @@ class WorldSurgePulse {
         ..forward();
 
       // Lightning (visual-only, transition-only)
-      _lightningSeed = DateTime.now().microsecondsSinceEpoch;
+      _lightningSeed = _nextLightningSeed();
       _lightningCtrl
         ..reset()
         ..forward();
