@@ -151,6 +151,135 @@ void main() {
     Map<String, Object?> section(Map<String, Object?> report, String name) =>
         report[name]! as Map<String, Object?>;
 
+    Map<String, Object?> overloadFields(Map<String, Object?> report) =>
+        section(section(report, 'diagnostics'), 'catchUpOverload');
+
+    const emptyOverload = <String, Object?>{
+      'unitsPerStep': 1000000,
+      'retentionLimit': 16,
+      'totalHits': 0,
+      'omittedEvents': 0,
+      'events': [],
+      'peakEvent': null,
+    };
+
+    test('overload JSON records fractional timing and zero-delta backlog',
+        () async {
+      final session = await fresh();
+      final initial = session.captureEvidence();
+      final initialJson = jsonEncode(initial);
+      expect(overloadFields(initial), emptyOverload);
+      session.clock.advance(const Duration(microseconds: 16666), (_, __) {});
+      session.clock.advance(const Duration(microseconds: 200001), (_, __) {});
+      final first = session.captureEvidence();
+      final firstJson = jsonEncode(first);
+      const event1 = <String, Object?>{
+        'hitIndex': 1,
+        'completedStepsBefore': 0,
+        'activeDeltaMicros': 200001,
+        'pendingUnitsBeforeDelta': 999960,
+        'pendingUnitsAfterDelta': 13000020,
+        'dueSteps': 13,
+      };
+      expect(overloadFields(first), {
+        ...emptyOverload,
+        'totalHits': 1,
+        'events': [event1],
+        'peakEvent': event1,
+      });
+      session.clock.advance(Duration.zero, (_, __) {});
+      session.clock.stop();
+      final after = session.captureEvidence();
+      const event2 = <String, Object?>{
+        'hitIndex': 2,
+        'completedStepsBefore': 4,
+        'activeDeltaMicros': 0,
+        'pendingUnitsBeforeDelta': 9000020,
+        'pendingUnitsAfterDelta': 9000020,
+        'dueSteps': 9,
+      };
+      expect(overloadFields(after), {
+        ...emptyOverload,
+        'totalHits': 2,
+        'events': [event1, event2],
+        'peakEvent': event1,
+      });
+      expect(section(after, 'clock')['catchUpLimitHits'], 2);
+      expect(section(after, 'clock')['completedSteps'], 8);
+      expect(section(after, 'clock')['pendingSteps'], 5);
+      expect(section(after, 'clock')['workloadValid'], isFalse);
+      expect(jsonDecode(jsonEncode(after)), equals(after));
+      expect(jsonEncode(initial), initialJson);
+      expect(jsonEncode(first), firstJson);
+
+      final overload = overloadFields(after);
+      final events = overload['events']! as List<Map<String, Object?>>;
+      final peak = overload['peakEvent']! as Map<String, Object?>;
+      expect(() => overload['totalHits'] = 0, throwsUnsupportedError);
+      expect(() => events.clear(), throwsUnsupportedError);
+      expect(() => events.first['dueSteps'] = 0, throwsUnsupportedError);
+      expect(() => peak['dueSteps'] = 0, throwsUnsupportedError);
+      session.dispose();
+      expect(session.captureEvidence(), equals(after));
+      await expectStorageUnchanged();
+    });
+
+    test('overload JSON preserves truncated history and independent later peak',
+        () async {
+      final session = await fresh();
+      final other = await fresh();
+      for (var i = 0; i < 19; i++) {
+        session.clock.advance(const Duration(milliseconds: 100), (_, __) {});
+        session.clock.advance(Duration.zero, (_, __) {});
+      }
+      final before = session.captureEvidence();
+      final beforeJson = jsonEncode(before);
+      final firstHistory = overloadFields(before);
+      expect(firstHistory['totalHits'], 19);
+      expect(firstHistory['omittedEvents'], 3);
+      session.clock.advance(const Duration(microseconds: 100001), (_, __) {});
+      session.clock.advance(Duration.zero, (_, __) {});
+      session.clock.stop();
+      final report = session.captureEvidence();
+      final overload = overloadFields(report);
+      final events = overload['events']! as List<Map<String, Object?>>;
+      expect(overload['retentionLimit'], 16);
+      expect(overload['totalHits'], 20);
+      expect(overload['omittedEvents'], 4);
+      expect(events.length, 16);
+      for (var i = 0; i < events.length; i++) {
+        expect(events[i], {
+          'hitIndex': i + 1,
+          'completedStepsBefore': i * 6,
+          'activeDeltaMicros': 100000,
+          'pendingUnitsBeforeDelta': 0,
+          'pendingUnitsAfterDelta': 6000000,
+          'dueSteps': 6,
+        });
+      }
+      expect(overload['peakEvent'], {
+        'hitIndex': 20,
+        'completedStepsBefore': 114,
+        'activeDeltaMicros': 100001,
+        'pendingUnitsBeforeDelta': 0,
+        'pendingUnitsAfterDelta': 6000060,
+        'dueSteps': 6,
+      });
+      expect(section(report, 'clock')['catchUpLimitHits'], 20);
+      expect(section(report, 'clock')['completedSteps'], 120);
+      expect(section(report, 'clock')['pendingSteps'], 0);
+      expect(section(report, 'clock')['workloadValid'], isFalse);
+      expect(jsonDecode(jsonEncode(report)), equals(report));
+      expect(overloadFields(other.captureEvidence()), emptyOverload);
+      final frozen = jsonEncode(report);
+      session.clock.reset();
+      expect(overloadFields(session.captureEvidence()), emptyOverload);
+      expect(jsonEncode(before), beforeJson);
+      expect(jsonEncode(report), frozen);
+      expect(overloadFields(other.captureEvidence()), emptyOverload);
+      await expectStorageUnchanged();
+    });
+
     test('bounded session rejects invalid target without player side effects',
         () async {
       final audioBefore = AudioPlayerService.diagnosticSummary;
@@ -253,6 +382,7 @@ void main() {
       expect(failedClock['catchUpLimitHits'], 0);
       expect(failedClock['workloadValid'], isFalse);
       expect(failedClock['stopped'], isTrue);
+      expect(overloadFields(failedEvidence), emptyOverload);
       expect(jsonDecode(jsonEncode(failedEvidence)), equals(failedEvidence));
       await expectStorageUnchanged();
     });
@@ -292,6 +422,7 @@ void main() {
         });
         final diagnostics = section(report, 'diagnostics');
         expect(diagnostics['performanceHitches'], 0);
+        expect(overloadFields(report), emptyOverload);
         for (final field in [
           'paintCost', 'frameGaps', 'flutterFrameTiming',
           'gameUpdateTiming', 'framePhaseSlow', 'uiBuild', 'frameScheduler',
@@ -1421,6 +1552,17 @@ void main() {
       expect(section(report, 'clock')['workloadValid'], isFalse);
       expect(section(report, 'clock')['targetReached'], isTrue);
       expect(section(report, 'clock')['pendingSteps'], 2);
+      final overload = overloadFields(report);
+      expect(overload['totalHits'], 1);
+      expect(overload['omittedEvents'], 0);
+      final event = (overload['events']! as List).single as Map;
+      expect(event['hitIndex'], 1);
+      expect(event['completedStepsBefore'], 57);
+      expect(event['activeDeltaMicros'], 100000);
+      expect(event['dueSteps'], 6);
+      expect(event['pendingUnitsAfterDelta'],
+          (event['pendingUnitsBeforeDelta'] as int) + 6000000);
+      expect(overload['peakEvent'], equals(event));
       await tester.pump(const Duration(seconds: 5));
       expect(tester.widget<SelectableText>(finder).data, json);
       expect(session.clock.completedSteps, 61);
