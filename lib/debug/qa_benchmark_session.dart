@@ -36,22 +36,28 @@ class QaBenchmarkSession {
   bool _disposed = false;
   bool get isDisposed => _disposed;
 
-  QaBenchmarkSession._({required this.autoTapMode})
+  QaBenchmarkSession._({required this.autoTapMode, required this.clock})
       : engine = QaBenchmarkEngineFactory.create(),
         gameState = GameState(debugLog: DebugLog.isolated()),
         spawner = BalloonSpawner(benchmarkSeed: spawnSeed),
-        debug = DebugController(),
-        clock = QaBenchmarkClock();
+        debug = DebugController();
 
   /// Rejects creation unless the dedicated build flag is enabled.
   /// The factory has no player-state or Skyward progression inputs.
   static Future<QaBenchmarkSession> create({
     AutoTapMode? autoTapMode,
+    int? targetSteps,
   }) async {
     if (!QaBenchmarkFlags.enabled) {
       throw StateError('QA benchmark is disabled in this build');
     }
-    final session = QaBenchmarkSession._(autoTapMode: autoTapMode);
+    // Validate the endpoint before allocating the isolated engine and
+    // notifier. No caller may supply or share a mutable clock instance.
+    final clock = QaBenchmarkClock(targetSteps: targetSteps);
+    final session = QaBenchmarkSession._(
+      autoTapMode: autoTapMode,
+      clock: clock,
+    );
     try {
       await session.engine.loadAll();
       return session;
@@ -89,6 +95,13 @@ class QaBenchmarkSession {
         'catchUpLimitHits': clock.catchUpLimitHits,
         'workloadValid': clock.workloadValid,
         'stopped': clock.isStopped,
+        // Additive schema-1 fields for bounded workloads only. Preserve the
+        // existing open-ended report shape and distinguish clock validity
+        // from completion of the requested simulation workload.
+        if (clock.targetSteps != null) ...{
+          'targetSteps': clock.targetSteps,
+          'targetReached': clock.targetReached,
+        },
       }),
       'gameplay': Map<String, Object?>.unmodifiable({
         'runState': run.state.name,
