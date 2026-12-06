@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'package:balloon_burst/audio/audio_warmup.dart';
 import 'package:balloon_burst/debug/qa_benchmark_flags.dart';
+import 'package:balloon_burst/debug/qa_benchmark_clock.dart';
 import 'package:balloon_burst/debug/auto_tap/auto_tap_controller.dart';
 import 'package:balloon_burst/screens/qa_benchmark_screen.dart';
 import 'package:balloon_burst/audio/audio_player.dart';
@@ -19,6 +20,23 @@ enum _BenchmarkWorkload {
   const _BenchmarkWorkload(this.mode, this.label);
   final AutoTapMode? mode;
   final String label;
+}
+
+enum _BenchmarkDuration {
+  openEnded(null, 'Manual stop'),
+  tenSeconds(10, '10 logical seconds'),
+  twentySeconds(20, '20 logical seconds'),
+  thirtySeconds(30, '30 logical seconds'),
+  sixtySeconds(60, '60 logical seconds');
+
+  const _BenchmarkDuration(this.seconds, this.label);
+  final int? seconds;
+  final String label;
+
+  int? get targetSteps {
+    final value = seconds;
+    return value == null ? null : value * QaBenchmarkClock.stepsPerSecond;
+  }
 }
 
 class StartScreen extends StatefulWidget {
@@ -89,35 +107,87 @@ class _StartScreenState extends State<StartScreen> {
     if (!QaBenchmarkFlags.enabled || !_beginNavigation()) return;
     try {
       final navigator = Navigator.of(context);
-      final picker = DialogRoute<_BenchmarkWorkload>(
+      // Selection belongs to this dialog only. Canceling or reopening
+      // never carries an earlier duration into a new benchmark.
+      var duration = _BenchmarkDuration.openEnded;
+      final picker = DialogRoute<({
+        _BenchmarkWorkload workload,
+        _BenchmarkDuration duration,
+      })>(
         context: context,
-        builder: (dialogContext) => SimpleDialog(
-          title: const Text('QA benchmark workload'),
-          children: [
-            for (final workload in _BenchmarkWorkload.values)
-              SimpleDialogOption(
-                key: ValueKey('qa-benchmark-mode-${workload.name}'),
-                onPressed: workload.mode == null ||
-                        kDebugMode || kEnableQaAutoTap
-                    ? () => Navigator.of(dialogContext).pop(workload)
-                    : null,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Text(workload.label),
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (context, setDialogState) => SimpleDialog(
+            title: const Text('QA benchmark workload'),
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Logical duration'),
+                    DropdownButton<_BenchmarkDuration>(
+                      key: const ValueKey('qa-benchmark-duration'),
+                      isExpanded: true,
+                      value: duration,
+                      items: [
+                        for (final option in _BenchmarkDuration.values)
+                          DropdownMenuItem(
+                            value: option,
+                            child: Text(option.label),
+                          ),
+                      ],
+                      onChanged: (value) {
+                        if (value == null ||
+                            ModalRoute.of(dialogContext)?.isCurrent != true) {
+                          return;
+                        }
+                        setDialogState(() => duration = value);
+                      },
+                    ),
+                    const Text(
+                      'Bounded runs report automatically at the target '
+                      'or earlier game termination.',
+                    ),
+                  ],
                 ),
               ),
-          ],
+              for (final workload in _BenchmarkWorkload.values)
+                SimpleDialogOption(
+                  key: ValueKey('qa-benchmark-mode-${workload.name}'),
+                  onPressed: workload.mode == null ||
+                          kDebugMode || kEnableQaAutoTap
+                      ? () {
+                          if (ModalRoute.of(dialogContext)?.isCurrent != true) {
+                            return;
+                          }
+                          Navigator.of(dialogContext).pop((
+                            workload: workload,
+                            duration: duration,
+                          ));
+                        }
+                      : null,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Text(workload.label),
+                  ),
+                ),
+            ],
+          ),
         ),
       );
-      final workload = await navigator.push(picker);
+      final selection = await navigator.push(picker);
       await picker.completed;
-      if (workload == null || !mounted ||
+      if (selection == null || !mounted ||
           ModalRoute.of(context)?.isCurrent != true) return;
+      final workload = selection.workload;
       if (workload.mode != null && !kDebugMode && !kEnableQaAutoTap) return;
 
       // Do not warm up shared player audio for an isolated QA run.
       final route = MaterialPageRoute<void>(
-        builder: (_) => QaBenchmarkScreen(autoTapMode: workload.mode),
+        builder: (_) => QaBenchmarkScreen(
+          autoTapMode: workload.mode,
+          targetSteps: selection.duration.targetSteps,
+        ),
       );
       await navigator.push(route);
       // The pop result arrives before the outgoing animation completes.
