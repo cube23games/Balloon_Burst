@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import '../debug/auto_tap/auto_tap_controller.dart';
 import '../debug/qa_benchmark_flags.dart';
+import '../debug/qa_benchmark_frame_ownership.dart';
 import '../debug/qa_benchmark_session.dart';
 import '../tj_engine/engine/run/models/run_state.dart';
 import 'game_screen.dart';
@@ -23,6 +24,10 @@ class QaBenchmarkScreen extends StatefulWidget {
   /// the drain lifecycle and report behavior have passed regression tests.
   final bool enableTimingDrain;
 
+  /// Fixed for this route and passed to its newly allocated session.
+  /// Keep legacy callers unchanged until the QA menu explicitly opts in.
+  final QaBenchmarkFrameIdentity frameIdentity;
+
   static const Duration timingDrainDuration = Duration(milliseconds: 1500);
 
   const QaBenchmarkScreen({
@@ -30,6 +35,7 @@ class QaBenchmarkScreen extends StatefulWidget {
     this.autoTapMode,
     this.targetSteps,
     this.enableTimingDrain = false,
+    this.frameIdentity = QaBenchmarkFrameIdentity.schedulerTimestamp,
   });
 
   @override
@@ -64,6 +70,7 @@ class _QaBenchmarkScreenState extends State<QaBenchmarkScreen> {
       final session = await QaBenchmarkSession.create(
         autoTapMode: widget.autoTapMode,
         targetSteps: widget.targetSteps,
+        frameIdentity: widget.frameIdentity,
       );
       // Back navigation or parent removal can win the async creation race.
       // Never mount gameplay or leak a session after that point.
@@ -85,7 +92,8 @@ class _QaBenchmarkScreenState extends State<QaBenchmarkScreen> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.autoTapMode != widget.autoTapMode ||
         oldWidget.targetSteps != widget.targetSteps ||
-        oldWidget.enableTimingDrain != widget.enableTimingDrain) {
+        oldWidget.enableTimingDrain != widget.enableTimingDrain ||
+        oldWidget.frameIdentity != widget.frameIdentity) {
       throw StateError('Benchmark configuration requires a new route');
     }
   }
@@ -148,6 +156,13 @@ class _QaBenchmarkScreenState extends State<QaBenchmarkScreen> {
             ...report['diagnostics']! as Map<String, Object?>,
             'frameOwnership': <String, Object?>{
               ...session.frameOwnership.reportFields,
+              // Preserve the legacy timestamp report shape. Corrected
+              // engine-ID reports explicitly declare their key domain.
+              // Absence of this field in the legacy format is not proof
+              // of engine-number ownership.
+              if (session.frameOwnership.identity ==
+                  QaBenchmarkFrameIdentity.engineFrameNumber)
+                'identityPolicy': session.frameOwnership.identity.name,
               'receiptPolicy': 'fixedWindowAfterStop',
               'configuredDrainMilliseconds':
                   QaBenchmarkScreen.timingDrainDuration.inMilliseconds,
