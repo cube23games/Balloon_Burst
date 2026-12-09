@@ -1861,14 +1861,30 @@ void main() {
       final session = tester.widget<GameScreen>(find.byType(GameScreen))
           .benchmarkSession!;
       final tracker = session.frameOwnership;
+      expect(tracker.identity, route.frameIdentity);
+      final numbered =
+          route.frameIdentity == QaBenchmarkFrameIdentity.engineFrameNumber;
       expect(session.clock.targetSteps, isNull);
       expect(session.clock.isStopped, isFalse);
       expect(session.clock.workloadValid, isTrue);
       await tester.pump(const Duration(milliseconds: 20));
       final stamp = tester.binding.currentSystemFrameTimeStamp.inMicroseconds;
+      // Preserve the real scheduler timestamp test for legacy routes.
+      // Engine-number mode requires an explicit fixture ID because widget
+      // tests cannot write the dispatcher's native frameData.
+      final id = numbered
+          ? tester.platformDispatcher.frameData.frameNumber + 1000000
+          : 1;
+      if (numbered) {
+        expect(tracker.registerObservedFrame(
+            schedulerTimestampUs: stamp, engineFrameNumber: id), isTrue);
+      }
       final timing = timing_fixture.frame(
-          number: 1, wait: 1000, build: 2000, queue: 1000,
-          raster: 18000, start: stamp);
+          number: id, wait: 1000, build: 2000, queue: 1000,
+          raster: 18000, start: numbered ? stamp + 1 : stamp);
+      final foreign = timing_fixture.frame(
+          number: id + 1, wait: 1000, build: 2000, queue: 1000,
+          raster: 18000, start: numbered ? stamp : stamp + 1);
       final reportTimings = tester.platformDispatcher.onReportTimings!;
       final stop = find.byKey(const ValueKey('qa-benchmark-stop-report'));
       final drain = find.byKey(const ValueKey('qa-benchmark-timing-drain'));
@@ -1877,6 +1893,7 @@ void main() {
       final before = session.captureEvidence();
       final steps = session.clock.completedSteps;
       final matchedBefore = tracker.reportFields['matchedAfterSeal'] as int;
+      final unmatchedBefore = tracker.reportFields['unmatchedTimings'] as int;
       await tester.tap(stop);
       expect(session.clock.isStopped, isTrue);
       expect(tracker.isSealed, isTrue);
@@ -1888,8 +1905,9 @@ void main() {
       staleStart();
       staleSkyward();
       staleStop();
-      reportTimings([timing]);
+      reportTimings([foreign, timing, timing]);
       expect(tracker.reportFields['matchedAfterSeal'], matchedBefore + 1);
+      expect(tracker.reportFields['unmatchedTimings'], unmatchedBefore + 2);
       await tester.pump(const Duration(milliseconds: 1499));
       expect(drain, findsOneWidget);
       expect(finder, findsNothing);
@@ -1910,6 +1928,7 @@ void main() {
           ...section(before, 'diagnostics'),
           'frameOwnership': {
             ...frozen,
+            if (numbered) 'identityPolicy': 'engineFrameNumber',
             'receiptPolicy': 'fixedWindowAfterStop',
             'configuredDrainMilliseconds': 1500,
             'legacyTimingScope': 'receiptCutoffAtStop',
