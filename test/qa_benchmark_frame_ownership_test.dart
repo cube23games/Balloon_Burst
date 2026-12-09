@@ -5,6 +5,149 @@ void main() {
   late QaBenchmarkFrameOwnership tracker;
   setUp(() => tracker = QaBenchmarkFrameOwnership());
 
+  test('engine frame identity matches numbers despite conflicting timestamps', () {
+    final engine = QaBenchmarkFrameOwnership(
+        identity: QaBenchmarkFrameIdentity.engineFrameNumber);
+    expect(engine.identity, QaBenchmarkFrameIdentity.engineFrameNumber);
+    expect(engine.registerObservedFrame(
+        schedulerTimestampUs: 100000, engineFrameNumber: 41), isTrue);
+    expect(engine.registerObservedFrame(
+        schedulerTimestampUs: 116667, engineFrameNumber: 43), isTrue);
+    expect(engine.registerObservedFrame(
+        schedulerTimestampUs: 133334, engineFrameNumber: 47), isTrue);
+
+    // Timestamp equality cannot admit a foreign engine frame.
+    expect(engine.acceptObservedTiming(
+        vsyncStartUs: 100000, engineFrameNumber: 42), isFalse);
+    // The same frame ID matches even when its reported timestamp differs.
+    expect(engine.acceptObservedTiming(
+        vsyncStartUs: 116666, engineFrameNumber: 47), isTrue);
+    expect(engine.acceptObservedTiming(
+        vsyncStartUs: 99999, engineFrameNumber: 41), isTrue);
+    expect(engine.acceptObservedTiming(
+        vsyncStartUs: 133334, engineFrameNumber: 47), isFalse);
+    engine.seal();
+    expect(engine.registerObservedFrame(
+        schedulerTimestampUs: 150001, engineFrameNumber: 48), isFalse);
+    expect(engine.acceptObservedTiming(
+        vsyncStartUs: 100000, engineFrameNumber: 43), isTrue);
+    engine.freeze();
+    expect(engine.reportFields, {
+      'maxPendingFrames': 256,
+      'registeredFrames': 3,
+      'matchedFrames': 3,
+      'matchedAfterSeal': 1,
+      'pendingFrames': 0,
+      'unmatchedTimings': 2,
+      'capacityRejectedFrames': 0,
+      'invalidRegistrations': 0,
+      'registrationSealed': true,
+      'receiptFrozen': true,
+      'allRegisteredMatched': true,
+    });
+    final frozen = engine.reportFields;
+    expect(engine.acceptObservedTiming(
+        vsyncStartUs: 100000, engineFrameNumber: 41), isFalse);
+    expect(engine.registerObservedFrame(
+        schedulerTimestampUs: 166668, engineFrameNumber: 49), isFalse);
+    expect(engine.reportFields, equals(frozen));
+  });
+
+  test('engine frame identity rejects unavailable IDs without timestamp fallback', () {
+    final engine = QaBenchmarkFrameOwnership(
+        identity: QaBenchmarkFrameIdentity.engineFrameNumber);
+    expect(engine.registerObservedFrame(
+        schedulerTimestampUs: 100000, engineFrameNumber: -1), isFalse);
+    expect(engine.registerObservedFrame(
+        schedulerTimestampUs: 116667, engineFrameNumber: 0), isTrue);
+    expect(engine.registerObservedFrame(
+        schedulerTimestampUs: 133334, engineFrameNumber: 10), isTrue);
+    expect(engine.registerObservedFrame(
+        schedulerTimestampUs: 150001, engineFrameNumber: 10), isFalse);
+    expect(engine.registerObservedFrame(
+        schedulerTimestampUs: 166668, engineFrameNumber: 9), isFalse);
+    // The timestamps deliberately equal pending frame IDs. Falling back
+    // to timestamps would falsely match both unavailable receipts.
+    expect(engine.acceptObservedTiming(
+        vsyncStartUs: 0, engineFrameNumber: -1), isFalse);
+    expect(engine.acceptObservedTiming(
+        vsyncStartUs: 10, engineFrameNumber: -1), isFalse);
+    expect(engine.pendingCount, 2);
+    expect(engine.acceptObservedTiming(
+        vsyncStartUs: 116666, engineFrameNumber: 0), isTrue);
+    expect(engine.acceptObservedTiming(
+        vsyncStartUs: 133333, engineFrameNumber: 10), isTrue);
+    engine.freeze();
+    expect(engine.reportFields['registeredFrames'], 2);
+    expect(engine.reportFields['matchedFrames'], 2);
+    expect(engine.reportFields['invalidRegistrations'], 3);
+    expect(engine.reportFields['unmatchedTimings'], 2);
+    expect(engine.pendingCount, 0);
+    expect(engine.reportFields['allRegisteredMatched'], isFalse);
+  });
+
+  test('legacy identity remains timestamp-only despite conflicting frame numbers', () {
+    final explicit = QaBenchmarkFrameOwnership(
+        identity: QaBenchmarkFrameIdentity.schedulerTimestamp);
+    for (final legacy in [tracker, explicit]) {
+      expect(legacy.identity, QaBenchmarkFrameIdentity.schedulerTimestamp);
+      expect(legacy.registerObservedFrame(
+          schedulerTimestampUs: 100000, engineFrameNumber: -1), isTrue);
+      expect(legacy.registerObservedFrame(
+          schedulerTimestampUs: 116667, engineFrameNumber: 42), isTrue);
+      expect(legacy.acceptObservedTiming(
+          vsyncStartUs: 116666, engineFrameNumber: 42), isFalse);
+      expect(legacy.acceptObservedTiming(
+          vsyncStartUs: 100000, engineFrameNumber: 999), isTrue);
+      legacy.seal();
+      expect(legacy.acceptObservedTiming(
+          vsyncStartUs: 116667, engineFrameNumber: -1), isTrue);
+      legacy.freeze();
+      expect(legacy.reportFields['registeredFrames'], 2);
+      expect(legacy.reportFields['matchedFrames'], 2);
+      expect(legacy.reportFields['matchedAfterSeal'], 1);
+      expect(legacy.reportFields['invalidRegistrations'], 0);
+      expect(legacy.reportFields['unmatchedTimings'], 1);
+      expect(legacy.reportFields['allRegisteredMatched'], isTrue);
+    }
+    expect(explicit.reportFields, equals(tracker.reportFields));
+  });
+
+  test('engine frame identity reuses bounded capacity across delayed batches', () {
+    final engine = QaBenchmarkFrameOwnership(
+        identity: QaBenchmarkFrameIdentity.engineFrameNumber);
+    const batchSize = 60;
+    const batches = 100;
+    for (var batch = 0; batch < batches; batch++) {
+      final first = batch * batchSize;
+      for (var i = first; i < first + batchSize; i++) {
+        // Engine frame numbers need not be consecutive.
+        expect(engine.registerObservedFrame(
+            schedulerTimestampUs: i * 16667 + 16667,
+            engineFrameNumber: i * 2 + 100), isTrue);
+      }
+      expect(engine.pendingCount, batchSize);
+      if (batch == batches - 1) engine.seal();
+      for (var i = first + batchSize - 1; i >= first; i--) {
+        expect(engine.acceptObservedTiming(
+            vsyncStartUs: i * 16667,
+            engineFrameNumber: i * 2 + 101), isFalse);
+        expect(engine.acceptObservedTiming(
+            vsyncStartUs: i * 16667,
+            engineFrameNumber: i * 2 + 100), isTrue);
+      }
+      expect(engine.pendingCount, 0);
+    }
+    engine.freeze();
+    expect(engine.reportFields['registeredFrames'], batchSize * batches);
+    expect(engine.reportFields['matchedFrames'], batchSize * batches);
+    expect(engine.reportFields['matchedAfterSeal'], batchSize);
+    expect(engine.reportFields['unmatchedTimings'], batchSize * batches);
+    expect(engine.reportFields['capacityRejectedFrames'], 0);
+    expect(engine.reportFields['invalidRegistrations'], 0);
+    expect(engine.reportFields['allRegisteredMatched'], isTrue);
+  });
+
   test('empty frame ownership is not evidence of complete measurement', () {
     expect(tracker.reportFields, {
       'maxPendingFrames': 256,
