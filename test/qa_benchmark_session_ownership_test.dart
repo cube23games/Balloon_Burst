@@ -1602,8 +1602,11 @@ void main() {
         final session = game.benchmarkSession!;
         expect(session.autoTapMode, mode);
         expect(session.clock.targetSteps, isNull);
-        expect(tester.widget<QaBenchmarkScreen>(
-            find.byType(QaBenchmarkScreen)).enableTimingDrain, isTrue);
+        final route = tester.widget<QaBenchmarkScreen>(
+            find.byType(QaBenchmarkScreen));
+        expect(route.enableTimingDrain, isTrue);
+        expect(route.frameIdentity, QaBenchmarkFrameIdentity.engineFrameNumber);
+        expect(session.frameOwnership.identity, route.frameIdentity);
         expect(session.engine, isNot(same(engine)));
         expect(session.clock.completedSteps, greaterThan(0));
         expect(session.clock.workloadValid, isTrue);
@@ -1724,6 +1727,8 @@ void main() {
             .benchmarkSession!;
         expect(route.targetSteps, target);
         expect(route.enableTimingDrain, isTrue);
+        expect(route.frameIdentity, QaBenchmarkFrameIdentity.engineFrameNumber);
+        expect(session.frameOwnership.identity, route.frameIdentity);
         expect(session.autoTapMode, mode);
         expect(session.clock.targetSteps, target);
         expect(session.clock.targetReached, isFalse);
@@ -1819,8 +1824,11 @@ void main() {
           .benchmarkSession!;
       expect(session.clock.targetSteps, isNull);
       expect(session.autoTapMode, AutoTapMode.clean);
-      expect(tester.widget<QaBenchmarkScreen>(
-          find.byType(QaBenchmarkScreen)).enableTimingDrain, isTrue);
+      final route = tester.widget<QaBenchmarkScreen>(
+          find.byType(QaBenchmarkScreen));
+      expect(route.enableTimingDrain, isTrue);
+      expect(route.frameIdentity, QaBenchmarkFrameIdentity.engineFrameNumber);
+      expect(session.frameOwnership.identity, route.frameIdentity);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(session.isDisposed, isTrue);
@@ -1861,30 +1869,25 @@ void main() {
       final session = tester.widget<GameScreen>(find.byType(GameScreen))
           .benchmarkSession!;
       final tracker = session.frameOwnership;
-      expect(tracker.identity, route.frameIdentity);
-      final numbered =
-          route.frameIdentity == QaBenchmarkFrameIdentity.engineFrameNumber;
+      expect(route.frameIdentity, QaBenchmarkFrameIdentity.engineFrameNumber);
+      expect(tracker.identity, QaBenchmarkFrameIdentity.engineFrameNumber);
       expect(session.clock.targetSteps, isNull);
       expect(session.clock.isStopped, isFalse);
       expect(session.clock.workloadValid, isTrue);
       await tester.pump(const Duration(milliseconds: 20));
       final stamp = tester.binding.currentSystemFrameTimeStamp.inMicroseconds;
-      // Preserve the real scheduler timestamp test for legacy routes.
       // Engine-number mode requires an explicit fixture ID because widget
-      // tests cannot write the dispatcher's native frameData.
-      final id = numbered
-          ? tester.platformDispatcher.frameData.frameNumber + 1000000
-          : 1;
-      if (numbered) {
-        expect(tracker.registerObservedFrame(
-            schedulerTimestampUs: stamp, engineFrameNumber: id), isTrue);
-      }
+      // tests cannot write the dispatcher's native frameData. The actual QA
+      // menu must not fall back to the legacy timestamp policy.
+      final id = tester.platformDispatcher.frameData.frameNumber + 1000000;
+      expect(tracker.registerObservedFrame(
+          schedulerTimestampUs: stamp, engineFrameNumber: id), isTrue);
       final timing = timing_fixture.frame(
           number: id, wait: 1000, build: 2000, queue: 1000,
-          raster: 18000, start: numbered ? stamp + 1 : stamp);
+          raster: 18000, start: stamp + 1);
       final foreign = timing_fixture.frame(
           number: id + 1, wait: 1000, build: 2000, queue: 1000,
-          raster: 18000, start: numbered ? stamp : stamp + 1);
+          raster: 18000, start: stamp);
       final reportTimings = tester.platformDispatcher.onReportTimings!;
       final stop = find.byKey(const ValueKey('qa-benchmark-stop-report'));
       final drain = find.byKey(const ValueKey('qa-benchmark-timing-drain'));
@@ -1928,7 +1931,7 @@ void main() {
           ...section(before, 'diagnostics'),
           'frameOwnership': {
             ...frozen,
-            if (numbered) 'identityPolicy': 'engineFrameNumber',
+            'identityPolicy': 'engineFrameNumber',
             'receiptPolicy': 'fixedWindowAfterStop',
             'configuredDrainMilliseconds': 1500,
             'legacyTimingScope': 'receiptCutoffAtStop',
