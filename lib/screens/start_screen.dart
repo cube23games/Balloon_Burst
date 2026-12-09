@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:balloon_burst/audio/audio_warmup.dart';
 import 'package:balloon_burst/debug/qa_benchmark_flags.dart';
 import 'package:balloon_burst/debug/qa_benchmark_clock.dart';
+import 'package:balloon_burst/debug/qa_benchmark_frame_ownership.dart';
 import 'package:balloon_burst/debug/auto_tap/auto_tap_controller.dart';
 import 'package:balloon_burst/screens/qa_benchmark_screen.dart';
 import 'package:balloon_burst/audio/audio_player.dart';
@@ -188,6 +189,7 @@ class _StartScreenState extends State<StartScreen> {
           autoTapMode: workload.mode,
           targetSteps: selection.duration.targetSteps,
           enableTimingDrain: true,
+          frameIdentity: QaBenchmarkFrameIdentity.engineFrameNumber,
         ),
       );
       await navigator.push(route);
