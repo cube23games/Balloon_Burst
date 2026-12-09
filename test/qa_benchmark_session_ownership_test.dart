@@ -1151,6 +1151,66 @@ void main() {
       expect(session.gameState.autoTapEnabled, isFalse);
     }
 
+    test('owned timing aggregation admits only valid matched frames', () async {
+      final session = await QaBenchmarkSession.create(
+        frameIdentity: QaBenchmarkFrameIdentity.engineFrameNumber,
+      );
+      sessions.add(session);
+      final tracker = session.frameOwnership;
+      for (final id in [41, 43, 47, 49]) {
+        expect(tracker.registerObservedFrame(
+            schedulerTimestampUs: id, engineFrameNumber: id), isTrue);
+      }
+      final first = timing_fixture.frame(
+          number: 41, wait: 1000, build: 2000, queue: 1000, raster: 18000);
+      final foreign = timing_fixture.frame(
+          number: 42, wait: 1000, build: 2000, queue: 1000, raster: 90000);
+      final invalid = timing_fixture.frame(
+          number: 43, wait: 1000, build: 2000, queue: -1, raster: 18000);
+      final late = timing_fixture.frame(
+          number: 47, wait: 1000, build: 4000, queue: 1000, raster: 22000);
+      expect(session.acceptFrameTiming(first), isTrue);
+      expect(session.acceptFrameTiming(first), isFalse);
+      expect(session.acceptFrameTiming(foreign), isFalse);
+      expect(session.acceptFrameTiming(invalid), isTrue);
+      final beforeSeal = session.ownedFrameTimingReport;
+      expect(beforeSeal['sampleCount'], 1);
+      expect(beforeSeal['receiptFrozen'], isFalse);
+      tracker.seal();
+      expect(session.acceptFrameTiming(late), isTrue);
+      expect(session.acceptFrameTiming(late), isFalse);
+      tracker.freeze();
+      final frozen = session.ownedFrameTimingReport;
+      expect(frozen['scope'], 'matchedEngineFrames');
+      expect(frozen['receiptFrozen'], isTrue);
+      expect(frozen['matchedTimingReceipts'], 3);
+      expect(frozen['sampleCount'], 2);
+      expect(frozen['invalidPhaseOrderCount'], 1);
+      expect(frozen['flutterFrameTiming'],
+          contains('qaFlutterTimingAverageRasterMs: 20.00'));
+      expect(frozen['flutterFrameTiming'],
+          contains('qaFlutterTimingAverageBuildMs: 3.00'));
+      expect(frozen['framePhaseSlow'],
+          contains('qaFramePhaseSampleCount: 2'));
+      expect(tracker.pendingCount, 1);
+      expect(tracker.reportFields['matchedAfterSeal'], 1);
+      final tooLate = timing_fixture.frame(
+          number: 49, wait: 1000, build: 2000, queue: 1000, raster: 50000);
+      expect(session.acceptFrameTiming(tooLate), isFalse);
+      expect(session.ownedFrameTimingReport, equals(frozen));
+      expect(beforeSeal['sampleCount'], 1);
+      session.dispose();
+      expect(session.acceptFrameTiming(first), isFalse);
+      expect(session.ownedFrameTimingReport, equals(frozen));
+      final freshSession = await QaBenchmarkSession.create(
+        frameIdentity: QaBenchmarkFrameIdentity.engineFrameNumber,
+      );
+      sessions.add(freshSession);
+      expect(freshSession.ownedFrameTimingReport['sampleCount'], 0);
+      expect(freshSession.ownedFrameTimingReport['receiptFrozen'], isFalse);
+      await expectStorageUnchanged();
+    });
+
     testWidgets('mounted engine identity receipt rejects timestamp-only matches',
         (tester) async {
       final session = await QaBenchmarkSession.create(
@@ -1195,6 +1255,8 @@ void main() {
       expect(tracker.reportFields['unmatchedTimings'],
           (before['unmatchedTimings'] as int) + 3);
       expect(stats.samples, samplesBefore + 4);
+      expect(session.ownedFrameTimingReport['sampleCount'],
+          tracker.reportFields['matchedFrames']);
       await tester.pump(const Duration(milliseconds: 40));
       expect(session.clock.completedSteps, 3);
       expect(session.clock.targetReached, isTrue);
@@ -1211,10 +1273,14 @@ void main() {
       expect(tracker.reportFields['matchedAfterSeal'],
           (beforeLate['matchedAfterSeal'] as int) + 1);
       expect(stats.samples, samplesAtStop);
+      expect(session.ownedFrameTimingReport['sampleCount'],
+          tracker.reportFields['matchedFrames']);
       await tester.pumpWidget(const SizedBox.shrink());
       expect(tracker.isFrozen, isTrue);
       final frozen = tracker.reportFields;
+      final frozenOwned = session.ownedFrameTimingReport;
       reportTimings([late, foreign]);
+      expect(session.ownedFrameTimingReport, equals(frozenOwned));
       expect(tracker.reportFields, equals(frozen));
       expect(session.clock.completedSteps, 3);
       expect(tester.takeException(), isNull);
@@ -1929,6 +1995,7 @@ void main() {
         'captureReason': 'operatorStopped',
         'diagnostics': {
           ...section(before, 'diagnostics'),
+          'ownedFrameTiming': session.ownedFrameTimingReport,
           'frameOwnership': {
             ...frozen,
             'identityPolicy': 'engineFrameNumber',
@@ -2384,6 +2451,7 @@ void main() {
           'captureReason': automatic ? 'targetReached' : 'operatorStopped',
           'diagnostics': {
             ...section(snapshot, 'diagnostics'),
+            'ownedFrameTiming': session.ownedFrameTimingReport,
             'frameOwnership': {
               ...frozen,
               'identityPolicy': 'engineFrameNumber',

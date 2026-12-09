@@ -1,3 +1,5 @@
+import 'dart:ui' show FramePhase, FrameTiming;
+
 import '../game/balloon_spawner.dart';
 import '../game/game_state.dart';
 import '../game/qa_gradient_balloon_glow.dart';
@@ -6,6 +8,8 @@ import '../tj_engine/engine/tj_engine.dart';
 import 'auto_tap/auto_tap_controller.dart';
 import 'debug_controller.dart';
 import 'debug_log.dart';
+import 'flutter_frame_timing_stats.dart';
+import 'frame_phase_slow_stats.dart';
 import 'qa_benchmark_clock.dart';
 import 'qa_benchmark_engine_factory.dart';
 import 'qa_benchmark_flags.dart';
@@ -40,6 +44,54 @@ class QaBenchmarkSession {
   /// The gameplay binding registers frames; the route seals and freezes
   /// receipt before exporting ownership evidence.
   final QaBenchmarkFrameOwnership frameOwnership;
+
+  // Independent fixed-memory collectors. Legacy diagnostics retain their
+  // original receipt cutoff and do not share these accumulators.
+  final FlutterFrameTimingStats _ownedTimings = FlutterFrameTimingStats();
+  final FramePhaseSlowStats _ownedPhases = FramePhaseSlowStats();
+
+  /// Admit timing data only after exact ownership matching. Timestamp
+  /// identity remains a legacy comparison path, not owned-engine evidence.
+  bool acceptFrameTiming(FrameTiming timing) {
+    if (_disposed) return false;
+    final matched = frameOwnership.acceptObservedTiming(
+      vsyncStartUs: timing.timestampInMicroseconds(FramePhase.vsyncStart),
+      engineFrameNumber: timing.frameNumber,
+    );
+    if (!matched ||
+        frameOwnership.identity !=
+            QaBenchmarkFrameIdentity.engineFrameNumber) {
+      return matched;
+    }
+
+    // Ownership and timing validity are separate. A malformed matched
+    // receipt consumes its registration but cannot enter duration stats.
+    final before = _ownedPhases.samples;
+    _ownedPhases.record(timing);
+    if (_ownedPhases.samples > before) {
+      _ownedTimings.record(
+        buildDuration: timing.buildDuration,
+        rasterDuration: timing.rasterDuration,
+        vsyncOverhead: timing.vsyncOverhead,
+        totalSpan: timing.totalSpan,
+      );
+    }
+    return true;
+  }
+
+  /// Immutable snapshot; the ownership gate also freezes timing receipt.
+  /// Read after freeze for final evidence, never as presentation proof.
+  Map<String, Object?> get ownedFrameTimingReport =>
+      Map<String, Object?>.unmodifiable({
+        'scope': 'matchedEngineFrames',
+        'receiptFrozen': frameOwnership.isFrozen,
+        'matchedTimingReceipts':
+            _ownedPhases.samples + _ownedPhases.invalidPhaseOrder,
+        'sampleCount': _ownedTimings.samples,
+        'invalidPhaseOrderCount': _ownedPhases.invalidPhaseOrder,
+        'flutterFrameTiming': _ownedTimings.reportFields,
+        'framePhaseSlow': _ownedPhases.reportFields,
+      });
 
   bool _disposed = false;
   bool get isDisposed => _disposed;

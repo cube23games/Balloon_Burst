@@ -235,19 +235,14 @@ class _GameScreenState extends State<GameScreen>
   void _onFlutterTimings(List<FrameTiming> timings) {
     final stats = _qaFlutterTimings;
     final benchmark = widget.benchmarkSession;
-    // Parallel ownership diagnostic only. The session selects a single
-    // identity domain for registration and receipt. Do not filter legacy
-    // timing aggregates until engine frame identity is device-verified.
+    // Ownership-gated aggregation is independent of legacy statistics.
     // Receipt can be delayed across pause or logical completion.
     if (stats != null && benchmark != null && mounted &&
         !benchmark.isDisposed) {
       final ownership = benchmark.frameOwnership;
       if (benchmark.clock.isStopped) ownership.seal();
       for (final timing in timings) {
-        ownership.acceptObservedTiming(
-          vsyncStartUs: timing.timestampInMicroseconds(FramePhase.vsyncStart),
-          engineFrameNumber: timing.frameNumber,
-        );
+        benchmark.acceptFrameTiming(timing);
       }
     }
     // Do not accept timing batches delivered after bounded completion.

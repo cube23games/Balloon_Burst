@@ -154,6 +154,9 @@ class _QaBenchmarkScreenState extends State<QaBenchmarkScreen> {
           ...report,
           'diagnostics': <String, Object?>{
             ...report['diagnostics']! as Map<String, Object?>,
+            if (session.frameOwnership.identity ==
+                QaBenchmarkFrameIdentity.engineFrameNumber)
+              'ownedFrameTiming': session.ownedFrameTimingReport,
             'frameOwnership': <String, Object?>{
               ...session.frameOwnership.reportFields,
               // Preserve the legacy timestamp report shape. Corrected
