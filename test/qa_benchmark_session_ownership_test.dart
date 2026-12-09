@@ -71,11 +71,13 @@ void main() {
       );
 
   void pushBenchmark(GlobalKey<NavigatorState> navigatorKey,
-      {AutoTapMode? mode, int? targetSteps, bool enableTimingDrain = false}) {
+      {AutoTapMode? mode, int? targetSteps, bool enableTimingDrain = false,
+      QaBenchmarkFrameIdentity frameIdentity =
+          QaBenchmarkFrameIdentity.schedulerTimestamp}) {
     navigatorKey.currentState!.push<void>(MaterialPageRoute<void>(
       builder: (_) => QaBenchmarkScreen(
           autoTapMode: mode, targetSteps: targetSteps,
-          enableTimingDrain: enableTimingDrain),
+          enableTimingDrain: enableTimingDrain, frameIdentity: frameIdentity),
     ));
   }
 
@@ -2252,6 +2254,141 @@ void main() {
       expect(tester.takeException(), isNull);
       await expectStorageUnchanged();
     });
+
+    for (final automatic in [false, true]) {
+      testWidgets('engine identity route exports frozen labeled JSON (automatic=$automatic)',
+          (tester) async {
+        final navigatorKey = GlobalKey<NavigatorState>();
+        final audioBefore = AudioPlayerService.diagnosticSummary;
+        await tester.pumpWidget(routeHost(navigatorKey));
+        pushBenchmark(
+          navigatorKey,
+          targetSteps: automatic ? 61 : null,
+          enableTimingDrain: true,
+          frameIdentity: QaBenchmarkFrameIdentity.engineFrameNumber,
+        );
+        await pumpRouteEntrance(tester);
+        final route = tester.widget<QaBenchmarkScreen>(
+            find.byType(QaBenchmarkScreen));
+        final game = tester.widget<GameScreen>(find.byType(GameScreen));
+        final session = game.benchmarkSession!;
+        final tracker = session.frameOwnership;
+        expect(route.frameIdentity, QaBenchmarkFrameIdentity.engineFrameNumber);
+        expect(tracker.identity, route.frameIdentity);
+        expect(session.clock.isStopped, isFalse);
+        expect(session.clock.workloadValid, isTrue);
+
+        // The test dispatcher exposes read-only frameData. Seed fixture
+        // IDs to exercise the mounted receipt and report path without
+        // claiming native engine-issued registration has been verified.
+        final firstId =
+            tester.platformDispatcher.frameData.frameNumber + 1000000;
+        final lateId = firstId + 2;
+        final missingId = firstId + 4;
+        for (final id in [firstId, lateId, missingId]) {
+          expect(tracker.registerObservedFrame(
+              schedulerTimestampUs: id, engineFrameNumber: id), isTrue);
+        }
+        final callback = tester.platformDispatcher.onReportTimings!;
+        final stats = session.gameState.qaFlutterFrameTimingStats!;
+        final before = tracker.reportFields;
+        final samplesBefore = stats.samples;
+        final first = timing_fixture.frame(
+            number: firstId, wait: 1000, build: 2000, queue: 1000,
+            raster: 18000, start: firstId + 100);
+        final foreign = timing_fixture.frame(
+            number: firstId + 1, wait: 1000, build: 2000, queue: 1000,
+            raster: 18000, start: lateId);
+        final unavailable = timing_fixture.frame(
+            number: -1, wait: 1000, build: 2000, queue: 1000,
+            raster: 18000, start: missingId);
+        final late = timing_fixture.frame(
+            number: lateId, wait: 1000, build: 2000, queue: 1000,
+            raster: 18000, start: lateId + 100);
+        callback([first, foreign, unavailable, first]);
+        expect(tracker.reportFields['matchedFrames'],
+            (before['matchedFrames'] as int) + 1);
+        expect(tracker.reportFields['unmatchedTimings'],
+            (before['unmatchedTimings'] as int) + 3);
+        expect(stats.samples, samplesBefore + 4);
+
+        if (automatic) {
+          for (var i = 0; i < 100 && !session.clock.isStopped; i++) {
+            await tester.pump(const Duration(milliseconds: 20));
+          }
+          expect(session.clock.completedSteps, 61);
+          expect(session.clock.targetReached, isTrue);
+        } else {
+          await tester.tap(
+              find.byKey(const ValueKey('qa-benchmark-stop-report')));
+        }
+        expect(session.clock.isStopped, isTrue);
+        expect(session.clock.workloadValid, isTrue);
+        final steps = session.clock.completedSteps;
+        final snapshot = session.captureEvidence();
+        final beforeLate = tracker.reportFields;
+        final samplesAtStop = stats.samples;
+        final drain = find.byKey(const ValueKey('qa-benchmark-timing-drain'));
+        final finder = find.byKey(const ValueKey('qa-benchmark-report-json'));
+        await tester.pump();
+        expect(drain, findsOneWidget);
+        expect(finder, findsNothing);
+        expect(tracker.isSealed, isTrue);
+        expect(tracker.isFrozen, isFalse);
+
+        await tester.pump(const Duration(milliseconds: 1499));
+        expect(drain, findsOneWidget);
+        expect(finder, findsNothing);
+        callback([foreign, late, late, unavailable]);
+        expect(tracker.reportFields['matchedFrames'],
+            (beforeLate['matchedFrames'] as int) + 1);
+        expect(tracker.reportFields['matchedAfterSeal'],
+            (beforeLate['matchedAfterSeal'] as int) + 1);
+        expect(tracker.reportFields['unmatchedTimings'],
+            (beforeLate['unmatchedTimings'] as int) + 3);
+        expect(stats.samples, samplesAtStop);
+        expect(session.clock.completedSteps, steps);
+        expect(session.captureEvidence(), equals(snapshot));
+        await tester.pump(const Duration(milliseconds: 1));
+        expect(drain, findsNothing);
+        expect(find.byType(GameScreen), findsNothing);
+        expect(tracker.isFrozen, isTrue);
+        final frozen = tracker.reportFields;
+        expect(frozen['pendingFrames'], greaterThanOrEqualTo(1));
+        expect(frozen['allRegisteredMatched'], isFalse);
+        final json = tester.widget<SelectableText>(finder).data!;
+        expect(jsonDecode(json), equals({
+          ...snapshot,
+          'captureReason': automatic ? 'targetReached' : 'operatorStopped',
+          'diagnostics': {
+            ...section(snapshot, 'diagnostics'),
+            'frameOwnership': {
+              ...frozen,
+              'identityPolicy': 'engineFrameNumber',
+              'receiptPolicy': 'fixedWindowAfterStop',
+              'configuredDrainMilliseconds': 1500,
+              'legacyTimingScope': 'receiptCutoffAtStop',
+            },
+          },
+        }));
+        callback([late, timing_fixture.frame(
+            number: missingId, wait: 1000, build: 2000, queue: 1000,
+            raster: 18000, start: missingId + 100)]);
+        await tester.pump(const Duration(seconds: 2));
+        expect(tracker.reportFields, equals(frozen));
+        expect(tester.widget<SelectableText>(finder).data, json);
+        expect(session.clock.completedSteps, steps);
+        await tester.tap(
+            find.byKey(const ValueKey('qa-benchmark-report-finish')));
+        await tester.pumpAndSettle();
+        expect(session.isDisposed, isTrue);
+        expect(tracker.reportFields, equals(frozen));
+        expect(find.text('QA route test host'), findsOneWidget);
+        expect(AudioPlayerService.diagnosticSummary, audioBefore);
+        expect(tester.takeException(), isNull);
+        await expectStorageUnchanged();
+      });
+    }
 
     testWidgets('timing drain preserves stop snapshot and freezes late ownership JSON',
         (tester) async {
