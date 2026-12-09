@@ -5,6 +5,7 @@ import 'package:balloon_burst/debug/frame_gap_stats.dart';
 import 'package:balloon_burst/game/qa_gradient_balloon_glow.dart';
 import 'package:balloon_burst/game/qa_tight_aura_glow.dart';
 import 'package:balloon_burst/debug/qa_benchmark_flags.dart';
+import 'package:balloon_burst/debug/qa_benchmark_frame_ownership.dart';
 import 'package:balloon_burst/debug/qa_benchmark_session.dart';
 import 'package:balloon_burst/game/game_state.dart';
 import 'package:balloon_burst/game/end/run_end_overlay.dart';
@@ -703,6 +704,71 @@ void main() {
       expect(session.clock.workloadValid, isTrue);
     }
 
+    test('session identity policies remain isolated across stop and disposal', () async {
+      final legacy = await fresh();
+      final numbered = await QaBenchmarkSession.create(
+        targetSteps: 2,
+        frameIdentity: QaBenchmarkFrameIdentity.engineFrameNumber,
+      );
+      sessions.add(numbered);
+      final a = legacy.frameOwnership;
+      final b = numbered.frameOwnership;
+      expect(a.identity, QaBenchmarkFrameIdentity.schedulerTimestamp);
+      expect(b.identity, QaBenchmarkFrameIdentity.engineFrameNumber);
+      expect(a, isNot(same(b)));
+      final empty = b.reportFields;
+      final legacySnapshot = legacy.captureEvidence();
+      expect(a.registerObservedFrame(
+          schedulerTimestampUs: 100000, engineFrameNumber: 41), isTrue);
+      expect(b.registerObservedFrame(
+          schedulerTimestampUs: 100000, engineFrameNumber: 43), isTrue);
+      expect(b.registerObservedFrame(
+          schedulerTimestampUs: 116667, engineFrameNumber: 47), isTrue);
+      final aBefore = a.reportFields;
+      expect(b.acceptObservedTiming(
+          vsyncStartUs: 100000, engineFrameNumber: 41), isFalse);
+      expect(b.acceptObservedTiming(
+          vsyncStartUs: 99999, engineFrameNumber: 43), isTrue);
+      expect(a.reportFields, equals(aBefore));
+      numbered.clock.advance(const Duration(milliseconds: 50), (_, __) {});
+      expect(numbered.clock.targetReached, isTrue);
+      expect(b.isFrozen, isFalse);
+      b.seal();
+      expect(b.acceptObservedTiming(
+          vsyncStartUs: 100000, engineFrameNumber: 47), isTrue);
+      expect(b.reportFields['matchedAfterSeal'], 1);
+      numbered.dispose();
+      final frozen = b.reportFields;
+      expect(b.identity, QaBenchmarkFrameIdentity.engineFrameNumber);
+      expect(frozen['allRegisteredMatched'], isTrue);
+      expect(frozen['receiptFrozen'], isTrue);
+      expect(b.acceptObservedTiming(
+          vsyncStartUs: 116667, engineFrameNumber: 47), isFalse);
+      expect(b.reportFields, equals(frozen));
+      expect(a.reportFields, equals(aBefore));
+      expect(a.acceptObservedTiming(
+          vsyncStartUs: 100000, engineFrameNumber: -1), isTrue);
+      expect(a.isSealed, isFalse);
+      expect(legacy.clock.isStopped, isFalse);
+      expect(legacy.captureEvidence(), equals(legacySnapshot));
+      final reopened = await QaBenchmarkSession.create(
+          frameIdentity: QaBenchmarkFrameIdentity.engineFrameNumber);
+      sessions.add(reopened);
+      final c = reopened.frameOwnership;
+      expect(c, isNot(same(b)));
+      expect(c.identity, QaBenchmarkFrameIdentity.engineFrameNumber);
+      expect(c.reportFields, equals(empty));
+      expect(c.acceptObservedTiming(
+          vsyncStartUs: 100000, engineFrameNumber: 47), isFalse);
+      expect(c.registerObservedFrame(
+          schedulerTimestampUs: 150001, engineFrameNumber: 51), isTrue);
+      expect(c.acceptObservedTiming(
+          vsyncStartUs: 133334, engineFrameNumber: 51), isTrue);
+      expect(b.reportFields, equals(frozen));
+      expect(reopened.clock.isStopped, isFalse);
+      await expectStorageUnchanged();
+    });
+
     test('benchmark sessions own independent frame timing trackers', () async {
       final first = await QaBenchmarkSession.create(
           autoTapMode: AutoTapMode.clean, targetSteps: 2);
@@ -1082,6 +1148,76 @@ void main() {
       expect(session.clock.workloadValid, isTrue);
       expect(session.gameState.autoTapEnabled, isFalse);
     }
+
+    testWidgets('mounted engine identity receipt rejects timestamp-only matches',
+        (tester) async {
+      final session = await QaBenchmarkSession.create(
+        targetSteps: 3,
+        frameIdentity: QaBenchmarkFrameIdentity.engineFrameNumber,
+      );
+      sessions.add(session);
+      final tracker = session.frameOwnership;
+      await tester.pumpWidget(benchmarkGame(session));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 20));
+      expectMountedSteps(session, 1);
+      expect(tracker.identity, QaBenchmarkFrameIdentity.engineFrameNumber);
+
+      // Automated widget pumps do not expose a writable engine frameData.
+      // Seed two explicit fixture IDs in the real session-owned tracker.
+      // This exercises GameScreen's actual receipt callback, not native
+      // engine frame registration or proof of device timestamp agreement.
+      final currentId = tester.platformDispatcher.frameData.frameNumber;
+      final firstId = currentId + 1000000;
+      final finalId = firstId + 2;
+      expect(tracker.registerObservedFrame(
+          schedulerTimestampUs: firstId, engineFrameNumber: firstId), isTrue);
+      expect(tracker.registerObservedFrame(
+          schedulerTimestampUs: finalId, engineFrameNumber: finalId), isTrue);
+      final reportTimings = tester.platformDispatcher.onReportTimings!;
+      final stats = session.gameState.qaFlutterFrameTimingStats!;
+      final samplesBefore = stats.samples;
+      final before = tracker.reportFields;
+      final correct = timing_fixture.frame(
+          number: firstId, wait: 1000, build: 2000, queue: 1000,
+          raster: 18000, start: firstId + 100);
+      final foreign = timing_fixture.frame(
+          number: firstId + 1, wait: 1000, build: 2000, queue: 1000,
+          raster: 18000, start: firstId);
+      final unavailable = timing_fixture.frame(
+          number: -1, wait: 1000, build: 2000, queue: 1000,
+          raster: 18000, start: finalId);
+      reportTimings([foreign, unavailable, correct, correct]);
+      expect(tracker.reportFields['matchedFrames'],
+          (before['matchedFrames'] as int) + 1);
+      expect(tracker.reportFields['unmatchedTimings'],
+          (before['unmatchedTimings'] as int) + 3);
+      expect(stats.samples, samplesBefore + 4);
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(session.clock.completedSteps, 3);
+      expect(session.clock.targetReached, isTrue);
+      expect(tracker.isSealed, isTrue);
+      expect(tracker.isFrozen, isFalse);
+      final beforeLate = tracker.reportFields;
+      final samplesAtStop = stats.samples;
+      final late = timing_fixture.frame(
+          number: finalId, wait: 1000, build: 2000, queue: 1000,
+          raster: 18000, start: finalId + 100);
+      reportTimings([late]);
+      expect(tracker.reportFields['matchedFrames'],
+          (beforeLate['matchedFrames'] as int) + 1);
+      expect(tracker.reportFields['matchedAfterSeal'],
+          (beforeLate['matchedAfterSeal'] as int) + 1);
+      expect(stats.samples, samplesAtStop);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tracker.isFrozen, isTrue);
+      final frozen = tracker.reportFields;
+      reportTimings([late, foreign]);
+      expect(tracker.reportFields, equals(frozen));
+      expect(session.clock.completedSteps, 3);
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
 
     testWidgets('mounted frame ownership matches receipt through final gameplay frame',
         (tester) async {
