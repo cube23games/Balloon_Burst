@@ -235,17 +235,19 @@ class _GameScreenState extends State<GameScreen>
   void _onFlutterTimings(List<FrameTiming> timings) {
     final stats = _qaFlutterTimings;
     final benchmark = widget.benchmarkSession;
-    // Parallel ownership diagnostic only: compare the raw scheduler
-    // timestamp with the engine's vsyncStart. Do not filter the legacy
-    // timing aggregates until the device's timestamp agreement is verified.
+    // Parallel ownership diagnostic only. The session selects a single
+    // identity domain for registration and receipt. Do not filter legacy
+    // timing aggregates until engine frame identity is device-verified.
     // Receipt can be delayed across pause or logical completion.
     if (stats != null && benchmark != null && mounted &&
         !benchmark.isDisposed) {
       final ownership = benchmark.frameOwnership;
       if (benchmark.clock.isStopped) ownership.seal();
       for (final timing in timings) {
-        ownership.acceptTiming(
-            timing.timestampInMicroseconds(FramePhase.vsyncStart));
+        ownership.acceptObservedTiming(
+          vsyncStartUs: timing.timestampInMicroseconds(FramePhase.vsyncStart),
+          engineFrameNumber: timing.frameNumber,
+        );
       }
     }
     // Do not accept timing batches delivered after bounded completion.
@@ -905,8 +907,12 @@ class _GameScreenState extends State<GameScreen>
     // Paused, muted, grace and already-stopped callbacks are excluded.
     if (benchmark != null && _qaFlutterTimings != null &&
         !benchmark.clock.isStopped) {
-      benchmark.frameOwnership.registerFrame(
-          SchedulerBinding.instance.currentSystemFrameTimeStamp.inMicroseconds);
+      final scheduler = SchedulerBinding.instance;
+      benchmark.frameOwnership.registerObservedFrame(
+        schedulerTimestampUs:
+            scheduler.currentSystemFrameTimeStamp.inMicroseconds,
+        engineFrameNumber: scheduler.platformDispatcher.frameData.frameNumber,
+      );
     }
 
     final rawDt = (_lastTime == Duration.zero)
