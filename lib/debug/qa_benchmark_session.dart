@@ -36,15 +36,20 @@ class QaBenchmarkSession {
 
   /// Asynchronous timing ownership belongs to the same isolated session.
   /// No caller may inject a shared tracker or reuse a disposed tracker.
-  /// The gameplay binding will register frames; the route will seal and
-  /// freeze receipt before exporting ownership evidence.
-  final QaBenchmarkFrameOwnership frameOwnership = QaBenchmarkFrameOwnership();
+  /// The selected identity domain is fixed when the session is created.
+  /// The gameplay binding registers frames; the route seals and freezes
+  /// receipt before exporting ownership evidence.
+  final QaBenchmarkFrameOwnership frameOwnership;
 
   bool _disposed = false;
   bool get isDisposed => _disposed;
 
-  QaBenchmarkSession._({required this.autoTapMode, required this.clock})
-      : engine = QaBenchmarkEngineFactory.create(),
+  QaBenchmarkSession._({
+    required this.autoTapMode,
+    required this.clock,
+    required QaBenchmarkFrameIdentity frameIdentity,
+  })  : frameOwnership = QaBenchmarkFrameOwnership(identity: frameIdentity),
+        engine = QaBenchmarkEngineFactory.create(),
         gameState = GameState(debugLog: DebugLog.isolated()),
         spawner = BalloonSpawner(benchmarkSeed: spawnSeed),
         debug = DebugController();
@@ -54,6 +59,10 @@ class QaBenchmarkSession {
   static Future<QaBenchmarkSession> create({
     AutoTapMode? autoTapMode,
     int? targetSteps,
+    // Preserve the existing test/control path until the QA route explicitly
+    // opts in to engine frame numbers. Never fall back between identities.
+    QaBenchmarkFrameIdentity frameIdentity =
+        QaBenchmarkFrameIdentity.schedulerTimestamp,
   }) async {
     if (!QaBenchmarkFlags.enabled) {
       throw StateError('QA benchmark is disabled in this build');
@@ -64,6 +73,7 @@ class QaBenchmarkSession {
     final session = QaBenchmarkSession._(
       autoTapMode: autoTapMode,
       clock: clock,
+      frameIdentity: frameIdentity,
     );
     try {
       await session.engine.loadAll();
