@@ -19,6 +19,7 @@ class QaBenchmarkScreen extends StatefulWidget {
   final AutoTapMode? autoTapMode;
   final QaBenchmarkBalloonArtwork balloonArtwork;
   final QaBenchmarkSceneIsolation sceneIsolation;
+  final QaBenchmarkScoreRenderer scoreRenderer;
   /// Null retains the existing open-ended, manually captured workload.
   final int? targetSteps;
 
@@ -37,6 +38,7 @@ class QaBenchmarkScreen extends StatefulWidget {
     this.autoTapMode,
     this.balloonArtwork = QaBenchmarkBalloonArtwork.control,
     this.sceneIsolation = QaBenchmarkSceneIsolation.control,
+    this.scoreRenderer = QaBenchmarkScoreRenderer.original,
     this.targetSteps,
     this.enableTimingDrain = false,
     this.frameIdentity = QaBenchmarkFrameIdentity.schedulerTimestamp,
@@ -75,6 +77,7 @@ class _QaBenchmarkScreenState extends State<QaBenchmarkScreen> {
         autoTapMode: widget.autoTapMode,
         balloonArtwork: widget.balloonArtwork,
         sceneIsolation: widget.sceneIsolation,
+        scoreRenderer: widget.scoreRenderer,
         targetSteps: widget.targetSteps,
         frameIdentity: widget.frameIdentity,
       );
@@ -99,6 +102,7 @@ class _QaBenchmarkScreenState extends State<QaBenchmarkScreen> {
     if (oldWidget.autoTapMode != widget.autoTapMode ||
         oldWidget.balloonArtwork != widget.balloonArtwork ||
         oldWidget.sceneIsolation != widget.sceneIsolation ||
+        oldWidget.scoreRenderer != widget.scoreRenderer ||
         oldWidget.targetSteps != widget.targetSteps ||
         oldWidget.enableTimingDrain != widget.enableTimingDrain ||
         oldWidget.frameIdentity != widget.frameIdentity) {

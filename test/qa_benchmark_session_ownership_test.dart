@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:ui' as ui;
 
 import 'package:balloon_burst/debug/auto_tap/auto_tap_controller.dart';
 import 'package:balloon_burst/debug/frame_gap_stats.dart';
@@ -20,6 +21,7 @@ import 'package:balloon_burst/screens/start_screen.dart';
 import 'package:balloon_burst/screens/game/effects/lightning_painter.dart';
 import 'package:balloon_burst/screens/game/effects/world_surge_pulse.dart';
 import 'package:balloon_burst/screens/game/render/game_canvas.dart';
+import 'package:balloon_burst/screens/game/render/score_burst_artwork_cache.dart';
 import 'package:balloon_burst/screens/game/intro/carnival_intro_overlay.dart';
 import 'package:balloon_burst/gameplay/balloon.dart';
 import 'package:balloon_burst/tj_engine/engine/run/models/run_state.dart';
@@ -504,6 +506,7 @@ void main() {
               : QaGradientBalloonGlow.variant,
           'balloonArtwork': 'control',
           'sceneIsolation': 'control',
+          'scoreRenderer': 'original',
           'audioPolicy': 'silent',
           'surgeHapticsAllowed': false,
         });
@@ -1801,6 +1804,195 @@ void main() {
       }
       await tester.pumpWidget(const SizedBox.shrink());
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('cached score renderer owns resources per benchmark session',
+        (tester) async {
+      final engine = TJEngine();
+      await engine.loadAll();
+      await tester.pumpWidget(menuHost(engine,
+          onStart: () {}, onSkyward: () {}));
+      final selector = find.byKey(
+          const ValueKey('qa-benchmark-score-renderer'));
+      Map<String, Object?>? baseline;
+      for (final renderer in QaBenchmarkScoreRenderer.values) {
+        await tester.ensureVisible(benchmarkEntry);
+        await tester.tap(benchmarkEntry);
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(selector);
+        expect(tester.widget<DropdownButton>(selector).value,
+            QaBenchmarkScoreRenderer.original);
+        if (renderer == QaBenchmarkScoreRenderer.cached) {
+          await tester.tap(selector);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(renderer.label).last);
+          await tester.pumpAndSettle();
+        }
+        final clean = find.byKey(const ValueKey('qa-benchmark-mode-clean'));
+        await tester.ensureVisible(clean);
+        await tester.tap(clean);
+        await pumpRouteEntrance(tester);
+        await pumpRouteEntrance(tester);
+        final route = tester.widget<QaBenchmarkScreen>(
+            find.byType(QaBenchmarkScreen));
+        final session = tester.widget<GameScreen>(find.byType(GameScreen))
+            .benchmarkSession!;
+        expect(route.scoreRenderer, renderer);
+        expect(session.scoreRenderer, renderer);
+        final cache = session.scoreArtworkCache;
+        expect(cache != null, renderer == QaBenchmarkScoreRenderer.cached);
+        final finder = find.byType(GameCanvas);
+        expect(tester.widget<GameCanvas>(finder).scoreArtworkCache, same(cache));
+        for (var i = 0; i < 600 && session.clock.completedSteps < 600; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        expect(session.clock.completedSteps, greaterThanOrEqualTo(600));
+        expect(session.clock.workloadValid, isTrue);
+        final report = session.captureEvidence();
+        expect(section(report, 'workload')['scoreRenderer'], renderer.name);
+        final evidence = <String, Object?>{
+          'gameplay': section(report, 'gameplay'),
+          'steps': session.clock.completedSteps,
+        };
+        if (baseline == null) {
+          baseline = evidence;
+        } else {
+          expect(evidence, equals(baseline));
+          final stats = cache!.report;
+          expect(stats['requests'], greaterThan(0));
+          expect(stats['hits'], greaterThan(0));
+          expect(stats['fallbacks'], 0);
+        }
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(session.isDisposed, isTrue);
+        if (cache != null) {
+          expect(cache.report['disposed'], isTrue);
+          expect(cache.report['entries'], 0);
+          expect(cache.report['estimatedBytes'], 0);
+        }
+        await expectStorageUnchanged();
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('score texture cache reuses style, bounds storage and disposes',
+        (tester) async {
+      final cache = ScoreBurstArtworkCache();
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+      bool draw(String text, {double dpr = 1, Color color = Colors.white}) =>
+          cache.paint(canvas, text: text, color: color,
+            shadows: const [Shadow(color: Colors.black, blurRadius: 6)],
+            isPerfect: false, devicePixelRatio: dpr,
+            left: 30, top: 40, scale: 1, fade: 0.6);
+      try {
+        expect(draw('+1'), isTrue);
+        expect(draw('+1'), isTrue);
+        expect(cache.report['hits'], 1);
+        expect(draw('+1', color: Colors.amber), isTrue);
+        expect(draw('+1', dpr: 2), isTrue);
+        expect(cache.report['misses'], 3);
+        for (var i = 0; i < 25; i++) {
+          expect(draw('+$i'), isTrue);
+        }
+        expect(cache.report['entries'],
+            lessThanOrEqualTo(ScoreBurstArtworkCache.maxEntries));
+        expect(cache.report['estimatedBytes'],
+            lessThanOrEqualTo(ScoreBurstArtworkCache.maxEstimatedBytes));
+        expect(cache.report['evictions'], greaterThan(0));
+        expect(draw('+1', dpr: 0), isFalse);
+        expect(cache.report['fallbacks'], 1);
+      } finally {
+        recorder.endRecording().dispose();
+        cache.dispose();
+      }
+      expect(cache.report['entries'], 0);
+      expect(cache.report['estimatedBytes'], 0);
+      expect(draw('+1'), isFalse);
+      cache.dispose();
+    });
+
+    testWidgets('score texture matches opaque art and fades to transparency',
+        (tester) async {
+      await tester.runAsync(() async {
+        final cache = ScoreBurstArtworkCache();
+        const color = Color(0xFFFFF9C4);
+        const shadows = [
+          Shadow(color: Colors.black, blurRadius: 6, offset: Offset(0, 2)),
+          Shadow(color: Colors.amber, blurRadius: 10),
+        ];
+        Future<List<int>> render({
+          required bool cached, required bool perfect, required double fade,
+        }) async {
+          final text = perfect ? 'PERFECT!' : '+1';
+          final recorder = ui.PictureRecorder();
+          final canvas = Canvas(recorder);
+          if (cached) {
+            expect(cache.paint(canvas, text: text, color: color,
+                shadows: shadows, isPerfect: perfect, devicePixelRatio: 1,
+                left: 70, top: 55, scale: 1, fade: fade), isTrue);
+          } else {
+            final painter = TextPainter(
+              text: TextSpan(text: text, style: TextStyle(
+                color: color,
+                fontSize: perfect ? 24 : 18,
+                fontWeight: FontWeight.w900,
+                letterSpacing: perfect ? 1.1 : 0.0,
+                shadows: shadows,
+              )),
+              textDirection: TextDirection.ltr,
+            )..layout();
+            try {
+              painter.paint(canvas, const Offset(70, 55));
+            } finally {
+              painter.dispose();
+            }
+          }
+          final picture = recorder.endRecording();
+          try {
+            final image = await picture.toImage(400, 180);
+            try {
+              final data = (await image.toByteData(
+                  format: ui.ImageByteFormat.rawRgba))!;
+              return data.buffer.asUint8List(
+                  data.offsetInBytes, data.lengthInBytes);
+            } finally {
+              image.dispose();
+            }
+          } finally {
+            picture.dispose();
+          }
+        }
+        try {
+          for (final perfect in [false, true]) {
+            final original = await render(
+                cached: false, perfect: perfect, fade: 1);
+            final cached = await render(
+                cached: true, perfect: perfect, fade: 1);
+            var visible = 0;
+            var difference = 0;
+            for (var i = 0; i < original.length; i += 4) {
+              if (original[i + 3] == 0 && cached[i + 3] == 0) continue;
+              visible++;
+              for (var c = 0; c < 4; c++) {
+                difference += (original[i + c] - cached[i + c]).abs();
+              }
+            }
+            expect(visible, greaterThan(0));
+            // Texture sampling can round alpha and color differently.
+            expect(difference / (4 * visible), lessThan(12));
+            final transparent = await render(
+                cached: true, perfect: perfect, fade: 0);
+            for (var i = 3; i < transparent.length; i += 4) {
+              expect(transparent[i], 0);
+            }
+          }
+        } finally {
+          cache.dispose();
+        }
+      });
     });
 
     testWidgets('scene isolation preserves clean gameplay and gates visual layers',

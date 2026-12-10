@@ -40,3 +40,11 @@ enum QaBenchmarkSceneIsolation {
   bool get suppressComboGlow =>
       suppressPopOverlays || this == comboGlowSuppressed;
 }
+
+enum QaBenchmarkScoreRenderer {
+  original('Original score bursts'),
+  cached('Cached score bursts');
+
+  const QaBenchmarkScoreRenderer(this.label);
+  final String label;
+}

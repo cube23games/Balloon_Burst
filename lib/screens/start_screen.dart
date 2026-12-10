@@ -113,11 +113,13 @@ class _StartScreenState extends State<StartScreen> {
       var duration = _BenchmarkDuration.openEnded;
       var artwork = QaBenchmarkBalloonArtwork.control;
       var scene = QaBenchmarkSceneIsolation.control;
+      var scoreRenderer = QaBenchmarkScoreRenderer.original;
       final picker = DialogRoute<({
         _BenchmarkWorkload workload,
         _BenchmarkDuration duration,
         QaBenchmarkBalloonArtwork artwork,
         QaBenchmarkSceneIsolation scene,
+        QaBenchmarkScoreRenderer scoreRenderer,
       })>(
         context: context,
         builder: (dialogContext) => StatefulBuilder(
@@ -169,6 +171,26 @@ class _StartScreenState extends State<StartScreen> {
                         setDialogState(() => scene = value);
                       },
                     ),
+                    const Text('Score renderer (QA only)'),
+                    DropdownButton<QaBenchmarkScoreRenderer>(
+                      key: const ValueKey('qa-benchmark-score-renderer'),
+                      isExpanded: true,
+                      value: scoreRenderer,
+                      items: [
+                        for (final option in QaBenchmarkScoreRenderer.values)
+                          DropdownMenuItem(
+                            value: option,
+                            child: Text(option.label),
+                          ),
+                      ],
+                      onChanged: (value) {
+                        if (value == null ||
+                            ModalRoute.of(dialogContext)?.isCurrent != true) {
+                          return;
+                        }
+                        setDialogState(() => scoreRenderer = value);
+                      },
+                    ),
                     const Text('Logical duration'),
                     DropdownButton<_BenchmarkDuration>(
                       key: const ValueKey('qa-benchmark-duration'),
@@ -210,6 +232,7 @@ class _StartScreenState extends State<StartScreen> {
                             duration: duration,
                             artwork: artwork,
                             scene: scene,
+                            scoreRenderer: scoreRenderer,
                           ));
                         }
                       : null,
@@ -236,6 +259,7 @@ class _StartScreenState extends State<StartScreen> {
           targetSteps: selection.duration.targetSteps,
           balloonArtwork: selection.artwork,
           sceneIsolation: selection.scene,
+          scoreRenderer: selection.scoreRenderer,
           enableTimingDrain: true,
           frameIdentity: QaBenchmarkFrameIdentity.engineFrameNumber,
         ),

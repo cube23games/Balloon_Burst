@@ -5,6 +5,7 @@ import '../game/game_state.dart';
 import '../game/qa_gradient_balloon_glow.dart';
 import '../game/qa_tight_aura_glow.dart';
 import '../tj_engine/engine/tj_engine.dart';
+import '../screens/game/render/score_burst_artwork_cache.dart';
 import 'auto_tap/auto_tap_controller.dart';
 import 'debug_controller.dart';
 import 'debug_log.dart';
@@ -31,6 +32,8 @@ class QaBenchmarkSession {
   final AutoTapMode? autoTapMode;
   final QaBenchmarkBalloonArtwork balloonArtwork;
   final QaBenchmarkSceneIsolation sceneIsolation;
+  final QaBenchmarkScoreRenderer scoreRenderer;
+  final ScoreBurstArtworkCache? scoreArtworkCache;
 
   final TJEngine engine;
   final GameState gameState;
@@ -102,9 +105,12 @@ class QaBenchmarkSession {
     required this.autoTapMode,
     required this.balloonArtwork,
     required this.sceneIsolation,
+    required this.scoreRenderer,
     required this.clock,
     required QaBenchmarkFrameIdentity frameIdentity,
-  })  : frameOwnership = QaBenchmarkFrameOwnership(identity: frameIdentity),
+  })  : scoreArtworkCache = scoreRenderer == QaBenchmarkScoreRenderer.cached
+            ? ScoreBurstArtworkCache() : null,
+        frameOwnership = QaBenchmarkFrameOwnership(identity: frameIdentity),
         engine = QaBenchmarkEngineFactory.create(),
         gameState = GameState(debugLog: DebugLog.isolated()),
         spawner = BalloonSpawner(benchmarkSeed: spawnSeed),
@@ -118,6 +124,7 @@ class QaBenchmarkSession {
         QaBenchmarkBalloonArtwork.control,
     QaBenchmarkSceneIsolation sceneIsolation =
         QaBenchmarkSceneIsolation.control,
+    QaBenchmarkScoreRenderer scoreRenderer = QaBenchmarkScoreRenderer.original,
     int? targetSteps,
     // Preserve the existing test/control path until the QA route explicitly
     // opts in to engine frame numbers. Never fall back between identities.
@@ -134,6 +141,7 @@ class QaBenchmarkSession {
       autoTapMode: autoTapMode,
       balloonArtwork: balloonArtwork,
       sceneIsolation: sceneIsolation,
+      scoreRenderer: scoreRenderer,
       clock: clock,
       frameIdentity: frameIdentity,
     );
@@ -223,6 +231,7 @@ class QaBenchmarkSession {
             : QaGradientBalloonGlow.variant,
         'balloonArtwork': balloonArtwork.name,
         'sceneIsolation': sceneIsolation.name,
+        'scoreRenderer': scoreRenderer.name,
         'audioPolicy': 'silent',
         'surgeHapticsAllowed': false,
       }),
@@ -266,6 +275,7 @@ class QaBenchmarkSession {
         // Older schema-1 reports may lack this additive diagnostic.
         'catchUpOverload': _catchUpEvidence(),
         'buildProvenance': _buildProvenance(),
+        'scoreArtworkCache': scoreArtworkCache?.report,
         'paintCost': gameState.qaPaintCostStats?.reportFields,
         'frameGaps': gameState.qaFrameGapStats?.reportFields,
         'flutterFrameTiming': gameState.qaFlutterFrameTimingStats?.reportFields,
@@ -286,6 +296,7 @@ class QaBenchmarkSession {
     clock.stop();
     // A disposed session must reject stale timing deliveries permanently.
     frameOwnership.freeze();
+    scoreArtworkCache?.dispose();
     debug.dispose();
   }
 }

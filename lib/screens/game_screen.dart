@@ -2213,6 +2213,7 @@ class _GameScreenState extends State<GameScreen>
                     QaBenchmarkBalloonArtwork.control,
                 sceneIsolation: widget.benchmarkSession?.sceneIsolation ??
                     QaBenchmarkSceneIsolation.control,
+                scoreArtworkCache: widget.benchmarkSession?.scoreArtworkCache,
                 onTapDown: _handleTap,
                 onLongPress: _handleLongPress,
                 showHud: _showHud,

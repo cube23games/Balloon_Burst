@@ -11,6 +11,7 @@ import 'package:balloon_burst/screens/game/effects/pop_particle.dart';
 import 'package:balloon_burst/screens/game/effects/pop_shockwave.dart';
 import 'package:balloon_burst/tj_engine/juice/models/score_burst.dart';
 
+import 'score_burst_artwork_cache.dart';
 import '../effects/world_surge_pulse.dart';
 import '../effects/lightning_painter.dart';
 import '../debug/debug_hud.dart';
@@ -32,6 +33,7 @@ class GameCanvas extends StatefulWidget {
   final GameState gameState;
   final QaBenchmarkBalloonArtwork balloonArtwork;
   final QaBenchmarkSceneIsolation sceneIsolation;
+  final ScoreBurstArtworkCache? scoreArtworkCache;
 
   final VoidCallback onLongPress;
   final GestureTapDownCallback onTapDown;
@@ -60,6 +62,7 @@ class GameCanvas extends StatefulWidget {
     required this.gameState,
     this.balloonArtwork = QaBenchmarkBalloonArtwork.control,
     this.sceneIsolation = QaBenchmarkSceneIsolation.control,
+    this.scoreArtworkCache,
     required this.onLongPress,
     required this.onTapDown,
     required this.showHud,
@@ -395,6 +398,9 @@ class _GameCanvasState extends State<GameCanvas>
           perfectColor: _perfectBurstColor(),
           burstShadows: _burstShadows(),
           perfectShadows: _perfectBurstShadows(),
+          artworkCache: QaBenchmarkFlags.enabled ? widget.scoreArtworkCache : null,
+          devicePixelRatio: widget.scoreArtworkCache != null && QaBenchmarkFlags.enabled
+              ? MediaQuery.devicePixelRatioOf(context) : 1.0,
         ), QaPaintCostStats.scoreBursts),
         size: Size.infinite,
       ),
@@ -709,6 +715,8 @@ class _ScoreBurstsPainter extends CustomPainter {
   final Color perfectColor;
   final List<Shadow> burstShadows;
   final List<Shadow> perfectShadows;
+  final ScoreBurstArtworkCache? artworkCache;
+  final double devicePixelRatio;
 
   _ScoreBurstsPainter({
     required this.bursts,
@@ -716,6 +724,8 @@ class _ScoreBurstsPainter extends CustomPainter {
     required this.perfectColor,
     required this.burstShadows,
     required this.perfectShadows,
+    this.artworkCache,
+    this.devicePixelRatio = 1.0,
   });
 
   @override
@@ -729,6 +739,21 @@ class _ScoreBurstsPainter extends CustomPainter {
       final scale = b.isPerfect ? (1.0 + ((1.0 - t) * 0.12)) : 1.0;
 
       final baseShadows = b.isPerfect ? perfectShadows : burstShadows;
+      final cache = artworkCache;
+      if (cache != null && cache.paint(
+        canvas,
+        text: b.isPerfect ? 'PERFECT!' : '+${b.value}',
+        color: b.isPerfect ? perfectColor : burstColor,
+        shadows: baseShadows,
+        isPerfect: b.isPerfect,
+        devicePixelRatio: devicePixelRatio,
+        left: b.isPerfect ? b.x - 34 : b.x - 10,
+        top: (b.y - rise) - (b.isPerfect ? 22 : 18),
+        scale: scale,
+        fade: fade,
+      )) {
+        continue;
+      }
       final fadedShadows = baseShadows
           .map(
             (s) => Shadow(
