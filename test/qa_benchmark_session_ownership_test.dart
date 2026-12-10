@@ -1664,6 +1664,10 @@ void main() {
         final option = find.byKey(ValueKey(
             'qa-benchmark-mode-${mode?.name ?? 'passive'}'));
         expect(option, findsOneWidget);
+        // The QA configuration picker is scrollable as options are added.
+        await tester.ensureVisible(option);
+        await tester.pumpAndSettle();
+        expect(option.hitTestable(), findsOneWidget);
         await tester.tap(option);
         // Keep physical frame partitions below the catch-up limit while the
         // picker closes and the benchmark route opens.
