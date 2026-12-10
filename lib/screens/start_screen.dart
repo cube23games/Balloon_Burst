@@ -111,9 +111,11 @@ class _StartScreenState extends State<StartScreen> {
       // Selection belongs to this dialog only. Canceling or reopening
       // never carries an earlier duration into a new benchmark.
       var duration = _BenchmarkDuration.openEnded;
+      var artwork = QaBenchmarkBalloonArtwork.control;
       final picker = DialogRoute<({
         _BenchmarkWorkload workload,
         _BenchmarkDuration duration,
+        QaBenchmarkBalloonArtwork artwork,
       })>(
         context: context,
         builder: (dialogContext) => StatefulBuilder(
@@ -125,6 +127,26 @@ class _StartScreenState extends State<StartScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    const Text('Balloon artwork (QA only)'),
+                    DropdownButton<QaBenchmarkBalloonArtwork>(
+                      key: const ValueKey('qa-benchmark-artwork'),
+                      isExpanded: true,
+                      value: artwork,
+                      items: [
+                        for (final option in QaBenchmarkBalloonArtwork.values)
+                          DropdownMenuItem(
+                            value: option,
+                            child: Text(option.label),
+                          ),
+                      ],
+                      onChanged: (value) {
+                        if (value == null ||
+                            ModalRoute.of(dialogContext)?.isCurrent != true) {
+                          return;
+                        }
+                        setDialogState(() => artwork = value);
+                      },
+                    ),
                     const Text('Logical duration'),
                     DropdownButton<_BenchmarkDuration>(
                       key: const ValueKey('qa-benchmark-duration'),
@@ -164,6 +186,7 @@ class _StartScreenState extends State<StartScreen> {
                           Navigator.of(dialogContext).pop((
                             workload: workload,
                             duration: duration,
+                            artwork: artwork,
                           ));
                         }
                       : null,
@@ -188,6 +211,7 @@ class _StartScreenState extends State<StartScreen> {
         builder: (_) => QaBenchmarkScreen(
           autoTapMode: workload.mode,
           targetSteps: selection.duration.targetSteps,
+          balloonArtwork: selection.artwork,
           enableTimingDrain: true,
           frameIdentity: QaBenchmarkFrameIdentity.engineFrameNumber,
         ),

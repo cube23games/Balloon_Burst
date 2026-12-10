@@ -29,6 +29,7 @@ class QaBenchmarkSession {
   /// Null preserves the existing no-input benchmark. A mode is selected
   /// explicitly at creation and cannot be changed by legacy QA controls.
   final AutoTapMode? autoTapMode;
+  final QaBenchmarkBalloonArtwork balloonArtwork;
 
   final TJEngine engine;
   final GameState gameState;
@@ -98,6 +99,7 @@ class QaBenchmarkSession {
 
   QaBenchmarkSession._({
     required this.autoTapMode,
+    required this.balloonArtwork,
     required this.clock,
     required QaBenchmarkFrameIdentity frameIdentity,
   })  : frameOwnership = QaBenchmarkFrameOwnership(identity: frameIdentity),
@@ -110,6 +112,8 @@ class QaBenchmarkSession {
   /// The factory has no player-state or Skyward progression inputs.
   static Future<QaBenchmarkSession> create({
     AutoTapMode? autoTapMode,
+    QaBenchmarkBalloonArtwork balloonArtwork =
+        QaBenchmarkBalloonArtwork.control,
     int? targetSteps,
     // Preserve the existing test/control path until the QA route explicitly
     // opts in to engine frame numbers. Never fall back between identities.
@@ -124,6 +128,7 @@ class QaBenchmarkSession {
     final clock = QaBenchmarkClock(targetSteps: targetSteps);
     final session = QaBenchmarkSession._(
       autoTapMode: autoTapMode,
+      balloonArtwork: balloonArtwork,
       clock: clock,
       frameIdentity: frameIdentity,
     );
@@ -211,6 +216,7 @@ class QaBenchmarkSession {
         'glowRenderer': QaTightAuraGlow.enabled
             ? QaTightAuraGlow.variant
             : QaGradientBalloonGlow.variant,
+        'balloonArtwork': balloonArtwork.name,
         'audioPolicy': 'silent',
         'surgeHapticsAllowed': false,
       }),

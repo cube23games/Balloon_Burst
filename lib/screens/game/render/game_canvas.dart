@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import 'package:balloon_burst/game/game_state.dart';
 import 'package:balloon_burst/debug/qa_paint_cost_stats.dart';
+import 'package:balloon_burst/debug/qa_benchmark_flags.dart';
 import 'package:balloon_burst/game/balloon_painter.dart';
 import 'package:balloon_burst/gameplay/balloon.dart';
 import 'package:balloon_burst/screens/game/effects/miss_popup.dart';
@@ -29,6 +30,7 @@ class GameCanvas extends StatefulWidget {
   final List<MissPopup> missPopups;
   final double popShake;
   final GameState gameState;
+  final QaBenchmarkBalloonArtwork balloonArtwork;
 
   final VoidCallback onLongPress;
   final GestureTapDownCallback onTapDown;
@@ -55,6 +57,7 @@ class GameCanvas extends StatefulWidget {
     required this.missPopups,
     required this.popShake,
     required this.gameState,
+    this.balloonArtwork = QaBenchmarkBalloonArtwork.control,
     required this.onLongPress,
     required this.onTapDown,
     required this.showHud,
@@ -626,6 +629,7 @@ class _GameCanvasState extends State<GameCanvas>
                         widget.gameState,
                         widget.currentWorld,
                         streak: widget.streak,
+                        balloonArtwork: widget.balloonArtwork,
                       ),
                     ),
                   ),

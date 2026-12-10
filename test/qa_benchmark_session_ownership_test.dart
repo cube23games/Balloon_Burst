@@ -5,6 +5,7 @@ import 'package:balloon_burst/debug/frame_gap_stats.dart';
 import 'package:balloon_burst/game/qa_gradient_balloon_glow.dart';
 import 'package:balloon_burst/game/qa_tight_aura_glow.dart';
 import 'package:balloon_burst/debug/qa_benchmark_flags.dart';
+import 'package:balloon_burst/game/balloon_painter.dart';
 import 'package:balloon_burst/debug/qa_benchmark_frame_ownership.dart';
 import 'package:balloon_burst/debug/qa_benchmark_session.dart';
 import 'package:balloon_burst/game/game_state.dart';
@@ -500,6 +501,7 @@ void main() {
           'glowRenderer': QaTightAuraGlow.enabled
               ? QaTightAuraGlow.variant
               : QaGradientBalloonGlow.variant,
+          'balloonArtwork': 'control',
           'audioPolicy': 'silent',
           'surgeHapticsAllowed': false,
         });
@@ -1719,6 +1721,82 @@ void main() {
       }
       expect(opened.length, 4);
       expect(ordinaryStarts, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('balloon artwork selection is isolated and reaches the painter',
+        (tester) async {
+      final engine = TJEngine();
+      await engine.loadAll();
+      await tester.pumpWidget(menuHost(engine,
+          onStart: () {}, onSkyward: () {}));
+      final selector = find.byKey(const ValueKey('qa-benchmark-artwork'));
+      Map<String, Object?>? baseline;
+      for (final artwork in QaBenchmarkBalloonArtwork.values) {
+        await tester.ensureVisible(benchmarkEntry);
+        await tester.tap(benchmarkEntry);
+        await tester.pumpAndSettle();
+        expect(tester.widget<DropdownButton>(selector).value,
+            QaBenchmarkBalloonArtwork.control);
+        if (artwork != QaBenchmarkBalloonArtwork.control) {
+          await tester.tap(selector);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(artwork.label).last);
+          await tester.pumpAndSettle();
+        }
+        final passive = find.byKey(const ValueKey('qa-benchmark-mode-passive'));
+        await tester.ensureVisible(passive);
+        await tester.tap(passive);
+        await pumpRouteEntrance(tester);
+        await pumpRouteEntrance(tester);
+        final route = tester.widget<QaBenchmarkScreen>(
+            find.byType(QaBenchmarkScreen));
+        final session = tester.widget<GameScreen>(find.byType(GameScreen))
+            .benchmarkSession!;
+        expect(route.balloonArtwork, artwork);
+        expect(session.balloonArtwork, artwork);
+        final finder = find.byType(GameCanvas);
+        final canvas = tester.widget<GameCanvas>(finder);
+        expect(canvas.balloonArtwork, artwork);
+        final painterFinder = find.descendant(
+          of: finder,
+          matching: find.byWidgetPredicate(
+            (widget) => widget is CustomPaint &&
+                widget.painter is BalloonPainter,
+          ),
+        );
+        expect(painterFinder, findsOneWidget);
+        final painter =
+            tester.widget<CustomPaint>(painterFinder).painter! as BalloonPainter;
+        expect(painter.balloonArtwork, artwork);
+        for (var i = 0; i < 200 && session.clock.completedSteps < 180; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        expect(session.clock.completedSteps, greaterThanOrEqualTo(180));
+        expect(session.clock.workloadValid, isTrue);
+        final report = session.captureEvidence();
+        expect(section(report, 'workload')['balloonArtwork'], artwork.name);
+        final live = tester.widget<GameCanvas>(finder).balloons;
+        expect(live, isNotEmpty);
+        final evidence = <String, Object?>{
+          'gameplay': section(report, 'gameplay'),
+          'steps': session.clock.completedSteps,
+          'balloons': [
+            for (final b in live)
+              [b.id, b.type.name, b.xOffset, b.y, b.age, b.isPopped],
+          ],
+        };
+        if (baseline == null) {
+          baseline = evidence;
+        } else {
+          expect(evidence, equals(baseline));
+        }
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(session.isDisposed, isTrue);
+        await expectStorageUnchanged();
+      }
       await tester.pumpWidget(const SizedBox.shrink());
       expect(tester.takeException(), isNull);
     });

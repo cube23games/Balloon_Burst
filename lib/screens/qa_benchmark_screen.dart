@@ -17,6 +17,7 @@ import 'game_screen.dart';
 /// lifecycle and diagnostic hooks for the lifetime of its mounted widget.
 class QaBenchmarkScreen extends StatefulWidget {
   final AutoTapMode? autoTapMode;
+  final QaBenchmarkBalloonArtwork balloonArtwork;
   /// Null retains the existing open-ended, manually captured workload.
   final int? targetSteps;
 
@@ -33,6 +34,7 @@ class QaBenchmarkScreen extends StatefulWidget {
   const QaBenchmarkScreen({
     super.key,
     this.autoTapMode,
+    this.balloonArtwork = QaBenchmarkBalloonArtwork.control,
     this.targetSteps,
     this.enableTimingDrain = false,
     this.frameIdentity = QaBenchmarkFrameIdentity.schedulerTimestamp,
@@ -69,6 +71,7 @@ class _QaBenchmarkScreenState extends State<QaBenchmarkScreen> {
     try {
       final session = await QaBenchmarkSession.create(
         autoTapMode: widget.autoTapMode,
+        balloonArtwork: widget.balloonArtwork,
         targetSteps: widget.targetSteps,
         frameIdentity: widget.frameIdentity,
       );
@@ -91,6 +94,7 @@ class _QaBenchmarkScreenState extends State<QaBenchmarkScreen> {
   void didUpdateWidget(covariant QaBenchmarkScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.autoTapMode != widget.autoTapMode ||
+        oldWidget.balloonArtwork != widget.balloonArtwork ||
         oldWidget.targetSteps != widget.targetSteps ||
         oldWidget.enableTimingDrain != widget.enableTimingDrain ||
         oldWidget.frameIdentity != widget.frameIdentity) {

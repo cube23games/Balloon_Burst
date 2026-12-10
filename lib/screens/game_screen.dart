@@ -2209,6 +2209,8 @@ class _GameScreenState extends State<GameScreen>
                 missPopups: _missPopups,
                 popShake: _popShake,
                 gameState: widget.gameState,
+                balloonArtwork: widget.benchmarkSession?.balloonArtwork ??
+                    QaBenchmarkBalloonArtwork.control,
                 onTapDown: _handleTap,
                 onLongPress: _handleLongPress,
                 showHud: _showHud,
