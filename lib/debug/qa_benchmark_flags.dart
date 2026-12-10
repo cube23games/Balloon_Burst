@@ -20,3 +20,23 @@ enum QaBenchmarkBalloonArtwork {
   const QaBenchmarkBalloonArtwork(this.label);
   final String label;
 }
+
+
+/// QA-only visual interventions. Whole-scene suppression leaves the
+/// GameScreen mounted and laid out, but suppresses its paint at the route.
+enum QaBenchmarkSceneIsolation {
+  control('Full scene (control)'),
+  sceneSuppressed('No game scene paint'),
+  popOverlaysSuppressed('No pop overlays'),
+  scoreBurstsSuppressed('No score bursts'),
+  comboGlowSuppressed('No combo glow');
+
+  const QaBenchmarkSceneIsolation(this.label);
+  final String label;
+
+  bool get suppressPopOverlays => this == popOverlaysSuppressed;
+  bool get suppressScoreBursts =>
+      suppressPopOverlays || this == scoreBurstsSuppressed;
+  bool get suppressComboGlow =>
+      suppressPopOverlays || this == comboGlowSuppressed;
+}

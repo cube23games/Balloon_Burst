@@ -112,10 +112,12 @@ class _StartScreenState extends State<StartScreen> {
       // never carries an earlier duration into a new benchmark.
       var duration = _BenchmarkDuration.openEnded;
       var artwork = QaBenchmarkBalloonArtwork.control;
+      var scene = QaBenchmarkSceneIsolation.control;
       final picker = DialogRoute<({
         _BenchmarkWorkload workload,
         _BenchmarkDuration duration,
         QaBenchmarkBalloonArtwork artwork,
+        QaBenchmarkSceneIsolation scene,
       })>(
         context: context,
         builder: (dialogContext) => StatefulBuilder(
@@ -145,6 +147,26 @@ class _StartScreenState extends State<StartScreen> {
                           return;
                         }
                         setDialogState(() => artwork = value);
+                      },
+                    ),
+                    const Text('Scene isolation (QA only)'),
+                    DropdownButton<QaBenchmarkSceneIsolation>(
+                      key: const ValueKey('qa-benchmark-scene'),
+                      isExpanded: true,
+                      value: scene,
+                      items: [
+                        for (final option in QaBenchmarkSceneIsolation.values)
+                          DropdownMenuItem(
+                            value: option,
+                            child: Text(option.label),
+                          ),
+                      ],
+                      onChanged: (value) {
+                        if (value == null ||
+                            ModalRoute.of(dialogContext)?.isCurrent != true) {
+                          return;
+                        }
+                        setDialogState(() => scene = value);
                       },
                     ),
                     const Text('Logical duration'),
@@ -187,6 +209,7 @@ class _StartScreenState extends State<StartScreen> {
                             workload: workload,
                             duration: duration,
                             artwork: artwork,
+                            scene: scene,
                           ));
                         }
                       : null,
@@ -212,6 +235,7 @@ class _StartScreenState extends State<StartScreen> {
           autoTapMode: workload.mode,
           targetSteps: selection.duration.targetSteps,
           balloonArtwork: selection.artwork,
+          sceneIsolation: selection.scene,
           enableTimingDrain: true,
           frameIdentity: QaBenchmarkFrameIdentity.engineFrameNumber,
         ),

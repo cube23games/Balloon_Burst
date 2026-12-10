@@ -113,6 +113,7 @@ void main() {
           onStart: () {}, onSkyward: () {}));
       expect(benchmarkEntry, findsNothing);
       expect(find.byKey(const ValueKey('qa-benchmark-duration')), findsNothing);
+      expect(find.byKey(const ValueKey('qa-benchmark-scene')), findsNothing);
       expect(find.text('ENDLESS ARCADE'), findsOneWidget);
       expect(find.text('SKYWARD JOURNEY'), findsOneWidget);
       expect(find.byType(GameScreen), findsNothing);
@@ -502,6 +503,7 @@ void main() {
               ? QaTightAuraGlow.variant
               : QaGradientBalloonGlow.variant,
           'balloonArtwork': 'control',
+          'sceneIsolation': 'control',
           'audioPolicy': 'silent',
           'surgeHapticsAllowed': false,
         });
@@ -1795,6 +1797,114 @@ void main() {
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
         expect(session.isDisposed, isTrue);
+        await expectStorageUnchanged();
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('scene isolation preserves clean gameplay and gates visual layers',
+        (tester) async {
+      final engine = TJEngine();
+      await engine.loadAll();
+      final audioBefore = AudioPlayerService.diagnosticSummary;
+      await tester.pumpWidget(menuHost(engine,
+          onStart: () {}, onSkyward: () {}));
+      final selector = find.byKey(const ValueKey('qa-benchmark-scene'));
+      final finder = find.byType(GameCanvas);
+      final hidden = find.byKey(
+          const ValueKey('qa-benchmark-scene-suppressed'));
+      final particles = find.byKey(const ValueKey('qa-benchmark-particles'));
+      final shocks = find.byKey(const ValueKey('qa-benchmark-shockwaves'));
+      final scores = find.byKey(const ValueKey('qa-benchmark-score-bursts'));
+      final combo = find.byKey(const ValueKey('qa-benchmark-combo-glow'));
+      Map<String, Object?>? baseline;
+      for (final scene in QaBenchmarkSceneIsolation.values) {
+        await tester.ensureVisible(benchmarkEntry);
+        await tester.tap(benchmarkEntry);
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(selector);
+        expect(tester.widget<DropdownButton>(selector).value,
+            QaBenchmarkSceneIsolation.control);
+        if (scene != QaBenchmarkSceneIsolation.control) {
+          await tester.tap(selector);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(scene.label).last);
+          await tester.pumpAndSettle();
+        }
+        final clean = find.byKey(const ValueKey('qa-benchmark-mode-clean'));
+        await tester.ensureVisible(clean);
+        await tester.tap(clean);
+        await pumpRouteEntrance(tester);
+        await pumpRouteEntrance(tester);
+        final route = tester.widget<QaBenchmarkScreen>(
+            find.byType(QaBenchmarkScreen));
+        final session = tester.widget<GameScreen>(find.byType(GameScreen))
+            .benchmarkSession!;
+        expect(route.sceneIsolation, scene);
+        expect(session.sceneIsolation, scene);
+        expect(tester.widget<GameCanvas>(finder).sceneIsolation, scene);
+        expect(session.balloonArtwork, QaBenchmarkBalloonArtwork.control);
+        expect(hidden, scene == QaBenchmarkSceneIsolation.sceneSuppressed
+            ? findsOneWidget : findsNothing);
+        if (scene == QaBenchmarkSceneIsolation.sceneSuppressed) {
+          expect(tester.widget<Opacity>(hidden).opacity, 0);
+          expect(find.descendant(of: hidden, matching: finder), findsOneWidget);
+        }
+        expect(find.byKey(const ValueKey('qa-benchmark-stop-report')),
+            findsOneWidget);
+        var sawParticles = false;
+        var sawShocks = false;
+        var sawScores = false;
+        var sawCombo = false;
+        for (var i = 0; i < 600 && session.clock.completedSteps < 600; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+          final canvas = tester.widget<GameCanvas>(finder);
+          if (canvas.particles.isNotEmpty) {
+            sawParticles = true;
+            expect(particles, scene.suppressPopOverlays
+                ? findsNothing : findsOneWidget);
+          }
+          if (canvas.shockwaves.isNotEmpty) {
+            sawShocks = true;
+            expect(shocks, scene.suppressPopOverlays
+                ? findsNothing : findsOneWidget);
+          }
+          if (canvas.scoreBursts.isNotEmpty) {
+            sawScores = true;
+            expect(scores, scene.suppressScoreBursts
+                ? findsNothing : findsOneWidget);
+          }
+          if (canvas.streak >= 10) {
+            sawCombo = true;
+            expect(combo, scene.suppressComboGlow
+                ? findsNothing : findsOneWidget);
+          }
+        }
+        expect(sawParticles && sawShocks && sawScores && sawCombo, isTrue);
+        expect(session.clock.completedSteps, greaterThanOrEqualTo(600));
+        expect(session.clock.workloadValid, isTrue);
+        final report = session.captureEvidence();
+        expect(section(report, 'workload')['sceneIsolation'], scene.name);
+        final live = tester.widget<GameCanvas>(finder).balloons;
+        final evidence = <String, Object?>{
+          'gameplay': section(report, 'gameplay'),
+          'steps': session.clock.completedSteps,
+          'balloons': [
+            for (final b in live)
+              [b.id, b.type.name, b.xOffset, b.y, b.age, b.isPopped],
+          ],
+        };
+        if (baseline == null) {
+          baseline = evidence;
+        } else {
+          expect(evidence, equals(baseline));
+        }
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(session.isDisposed, isTrue);
+        expect(engine.wallet.balance, 4720);
+        expect(AudioPlayerService.diagnosticSummary, audioBefore);
         await expectStorageUnchanged();
       }
       await tester.pumpWidget(const SizedBox.shrink());

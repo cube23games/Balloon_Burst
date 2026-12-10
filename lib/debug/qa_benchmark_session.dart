@@ -30,6 +30,7 @@ class QaBenchmarkSession {
   /// explicitly at creation and cannot be changed by legacy QA controls.
   final AutoTapMode? autoTapMode;
   final QaBenchmarkBalloonArtwork balloonArtwork;
+  final QaBenchmarkSceneIsolation sceneIsolation;
 
   final TJEngine engine;
   final GameState gameState;
@@ -100,6 +101,7 @@ class QaBenchmarkSession {
   QaBenchmarkSession._({
     required this.autoTapMode,
     required this.balloonArtwork,
+    required this.sceneIsolation,
     required this.clock,
     required QaBenchmarkFrameIdentity frameIdentity,
   })  : frameOwnership = QaBenchmarkFrameOwnership(identity: frameIdentity),
@@ -114,6 +116,8 @@ class QaBenchmarkSession {
     AutoTapMode? autoTapMode,
     QaBenchmarkBalloonArtwork balloonArtwork =
         QaBenchmarkBalloonArtwork.control,
+    QaBenchmarkSceneIsolation sceneIsolation =
+        QaBenchmarkSceneIsolation.control,
     int? targetSteps,
     // Preserve the existing test/control path until the QA route explicitly
     // opts in to engine frame numbers. Never fall back between identities.
@@ -129,6 +133,7 @@ class QaBenchmarkSession {
     final session = QaBenchmarkSession._(
       autoTapMode: autoTapMode,
       balloonArtwork: balloonArtwork,
+      sceneIsolation: sceneIsolation,
       clock: clock,
       frameIdentity: frameIdentity,
     );
@@ -217,6 +222,7 @@ class QaBenchmarkSession {
             ? QaTightAuraGlow.variant
             : QaGradientBalloonGlow.variant,
         'balloonArtwork': balloonArtwork.name,
+        'sceneIsolation': sceneIsolation.name,
         'audioPolicy': 'silent',
         'surgeHapticsAllowed': false,
       }),

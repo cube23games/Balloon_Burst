@@ -18,6 +18,7 @@ import 'game_screen.dart';
 class QaBenchmarkScreen extends StatefulWidget {
   final AutoTapMode? autoTapMode;
   final QaBenchmarkBalloonArtwork balloonArtwork;
+  final QaBenchmarkSceneIsolation sceneIsolation;
   /// Null retains the existing open-ended, manually captured workload.
   final int? targetSteps;
 
@@ -35,6 +36,7 @@ class QaBenchmarkScreen extends StatefulWidget {
     super.key,
     this.autoTapMode,
     this.balloonArtwork = QaBenchmarkBalloonArtwork.control,
+    this.sceneIsolation = QaBenchmarkSceneIsolation.control,
     this.targetSteps,
     this.enableTimingDrain = false,
     this.frameIdentity = QaBenchmarkFrameIdentity.schedulerTimestamp,
@@ -72,6 +74,7 @@ class _QaBenchmarkScreenState extends State<QaBenchmarkScreen> {
       final session = await QaBenchmarkSession.create(
         autoTapMode: widget.autoTapMode,
         balloonArtwork: widget.balloonArtwork,
+        sceneIsolation: widget.sceneIsolation,
         targetSteps: widget.targetSteps,
         frameIdentity: widget.frameIdentity,
       );
@@ -95,6 +98,7 @@ class _QaBenchmarkScreenState extends State<QaBenchmarkScreen> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.autoTapMode != widget.autoTapMode ||
         oldWidget.balloonArtwork != widget.balloonArtwork ||
+        oldWidget.sceneIsolation != widget.sceneIsolation ||
         oldWidget.targetSteps != widget.targetSteps ||
         oldWidget.enableTimingDrain != widget.enableTimingDrain ||
         oldWidget.frameIdentity != widget.frameIdentity) {
@@ -274,6 +278,30 @@ class _QaBenchmarkScreenState extends State<QaBenchmarkScreen> {
     super.dispose();
   }
 
+  Widget _buildGameplay(QaBenchmarkSession session) {
+    final gameplay = GameScreen(
+      engine: session.engine,
+      gameState: session.gameState,
+      spawner: session.spawner,
+      benchmarkSession: session,
+      onBenchmarkCompleted: () => _onBenchmarkCompleted(session),
+      // Report capture does not open the ordinary debug HUD.
+      onRequestDebug: () {},
+      onMainMenu: _finish,
+    );
+    // Zero opacity skips child painting without stopping layout, tickers or
+    // simulation. The separate QA report controls remain visible.
+    if (QaBenchmarkFlags.enabled &&
+        session.sceneIsolation == QaBenchmarkSceneIsolation.sceneSuppressed) {
+      return Opacity(
+        key: const ValueKey('qa-benchmark-scene-suppressed'),
+        opacity: 0,
+        child: gameplay,
+      );
+    }
+    return gameplay;
+  }
+
   @override
   Widget build(BuildContext context) {
     final session = _session;
@@ -289,16 +317,7 @@ class _QaBenchmarkScreenState extends State<QaBenchmarkScreen> {
           ? Stack(
               fit: StackFit.expand,
               children: [
-                GameScreen(
-                  engine: session.engine,
-                  gameState: session.gameState,
-                  spawner: session.spawner,
-                  benchmarkSession: session,
-                  onBenchmarkCompleted: () => _onBenchmarkCompleted(session),
-                  // Report capture does not open the ordinary debug HUD.
-                  onRequestDebug: () {},
-                  onMainMenu: _finish,
-                ),
+                _buildGameplay(session),
                 Positioned(
                   left: 0,
                   right: 0,

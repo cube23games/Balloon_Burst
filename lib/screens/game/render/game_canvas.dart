@@ -31,6 +31,7 @@ class GameCanvas extends StatefulWidget {
   final double popShake;
   final GameState gameState;
   final QaBenchmarkBalloonArtwork balloonArtwork;
+  final QaBenchmarkSceneIsolation sceneIsolation;
 
   final VoidCallback onLongPress;
   final GestureTapDownCallback onTapDown;
@@ -58,6 +59,7 @@ class GameCanvas extends StatefulWidget {
     required this.popShake,
     required this.gameState,
     this.balloonArtwork = QaBenchmarkBalloonArtwork.control,
+    this.sceneIsolation = QaBenchmarkSceneIsolation.control,
     required this.onLongPress,
     required this.onTapDown,
     required this.showHud,
@@ -371,6 +373,8 @@ class _GameCanvasState extends State<GameCanvas>
 
     return IgnorePointer(
       child: CustomPaint(
+        key: QaBenchmarkFlags.enabled
+            ? const ValueKey('qa-benchmark-particles') : null,
         painter: _qaPaintWrapper(
           _ParticlesPainter(widget.particles), QaPaintCostStats.particles),
         size: Size.infinite,
@@ -383,6 +387,8 @@ class _GameCanvasState extends State<GameCanvas>
 
     return IgnorePointer(
       child: CustomPaint(
+        key: QaBenchmarkFlags.enabled
+            ? const ValueKey('qa-benchmark-score-bursts') : null,
         painter: _qaPaintWrapper(_ScoreBurstsPainter(
           bursts: widget.scoreBursts,
           burstColor: _burstColor(),
@@ -435,6 +441,8 @@ class _GameCanvasState extends State<GameCanvas>
 
     return IgnorePointer(
       child: CustomPaint(
+        key: QaBenchmarkFlags.enabled
+            ? const ValueKey('qa-benchmark-shockwaves') : null,
         painter: _qaPaintWrapper(
           _ShockwavePainter(widget.shockwaves), QaPaintCostStats.shockwaves),
         size: Size.infinite,
@@ -491,6 +499,8 @@ class _GameCanvasState extends State<GameCanvas>
     return Positioned.fill(
       child: IgnorePointer(
         child: Opacity(
+          key: QaBenchmarkFlags.enabled
+              ? const ValueKey('qa-benchmark-combo-glow') : null,
           opacity: opacity,
           child: DecoratedBox(
             decoration: BoxDecoration(
@@ -548,6 +558,9 @@ class _GameCanvasState extends State<GameCanvas>
 
   @override
   Widget build(BuildContext context) {
+    final isolation = QaBenchmarkFlags.enabled
+        ? widget.sceneIsolation
+        : QaBenchmarkSceneIsolation.control;
     return SizedBox.expand(
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -643,12 +656,12 @@ class _GameCanvasState extends State<GameCanvas>
                       ),
                     ),
                   ),
-                _buildComboGlowOverlay(),
-                _buildShockwaveOverlay(),
-                _buildParticlesOverlay(),
-                _buildScoreBurstsOverlay(),
-                _buildMissPopupsOverlay(),
-                _buildStreakOverlay(),
+                if (!isolation.suppressComboGlow) _buildComboGlowOverlay(),
+                if (!isolation.suppressPopOverlays) _buildShockwaveOverlay(),
+                if (!isolation.suppressPopOverlays) _buildParticlesOverlay(),
+                if (!isolation.suppressScoreBursts) _buildScoreBurstsOverlay(),
+                if (!isolation.suppressPopOverlays) _buildMissPopupsOverlay(),
+                if (!isolation.suppressPopOverlays) _buildStreakOverlay(),
                 if (widget.showHud)
                   DebugHud(
                     fps: widget.fps,

@@ -2211,6 +2211,8 @@ class _GameScreenState extends State<GameScreen>
                 gameState: widget.gameState,
                 balloonArtwork: widget.benchmarkSession?.balloonArtwork ??
                     QaBenchmarkBalloonArtwork.control,
+                sceneIsolation: widget.benchmarkSession?.sceneIsolation ??
+                    QaBenchmarkSceneIsolation.control,
                 onTapDown: _handleTap,
                 onLongPress: _handleLongPress,
                 showHud: _showHud,
