@@ -8,6 +8,7 @@ import 'package:balloon_burst/debug/qa_benchmark_clock.dart';
 import 'package:balloon_burst/debug/qa_benchmark_frame_ownership.dart';
 import 'package:balloon_burst/debug/auto_tap/auto_tap_controller.dart';
 import 'package:balloon_burst/screens/qa_benchmark_screen.dart';
+import 'package:balloon_burst/screens/qa_graphics_probe_screen.dart';
 import 'package:balloon_burst/audio/audio_player.dart';
 import 'package:balloon_burst/tj_engine/engine/tj_engine.dart';
 import 'package:balloon_burst/screens/leaderboard_screen.dart';
@@ -60,13 +61,14 @@ class _StartScreenState extends State<StartScreen> {
   Timer? _tick;
   bool _showPurchaseFlash = false;
   bool _navigationBusy = false;
+  bool _graphicsProbeOpen = false;
 
   @override
   void initState() {
     super.initState();
 
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted) return;
+      if (!mounted || _graphicsProbeOpen) return;
       setState(() {});
     });
   }
@@ -269,6 +271,21 @@ class _StartScreenState extends State<StartScreen> {
       // Keep the menu locked until the route has released its gameplay hooks.
       await route.completed;
     } finally {
+      _endNavigation();
+    }
+  }
+
+  Future<void> _handleGraphicsProbe() async {
+    if (!QaBenchmarkFlags.enabled || !_beginNavigation()) return;
+    _graphicsProbeOpen = true;
+    try {
+      final route = MaterialPageRoute<void>(
+        builder: (_) => const QaGraphicsProbeScreen(),
+      );
+      await Navigator.of(context).push(route);
+      await route.completed;
+    } finally {
+      _graphicsProbeOpen = false;
       _endNavigation();
     }
   }
@@ -658,6 +675,16 @@ class _StartScreenState extends State<StartScreen> {
                             'Isolated QA run — no player rewards or progress',
                             textAlign: TextAlign.center,
                             style: TextStyle(color: Colors.white70, fontSize: 12),
+                          ),
+                          const SizedBox(height: 8),
+                          ElevatedButton(
+                            key: const ValueKey('qa-graphics-probe-entry'),
+                            style: _pillStyle(enabled: !_navigationBusy),
+                            onPressed: _navigationBusy ? null : _handleGraphicsProbe,
+                            child: const Text(
+                              'QA GRAPHICS PROBE',
+                              textAlign: TextAlign.center,
+                            ),
                           ),
                         ],
                         const SizedBox(height: 14),

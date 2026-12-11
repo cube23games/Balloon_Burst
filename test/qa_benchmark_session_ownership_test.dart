@@ -17,6 +17,7 @@ import 'package:balloon_burst/tj_engine/engine/tj_engine.dart';
 import 'package:balloon_burst/audio/audio_player.dart';
 import 'package:balloon_burst/screens/game_screen.dart';
 import 'package:balloon_burst/screens/qa_benchmark_screen.dart';
+import 'package:balloon_burst/screens/qa_graphics_probe_screen.dart';
 import 'package:balloon_burst/screens/start_screen.dart';
 import 'package:balloon_burst/screens/game/effects/lightning_painter.dart';
 import 'package:balloon_burst/screens/game/effects/world_surge_pulse.dart';
@@ -114,6 +115,7 @@ void main() {
       await tester.pumpWidget(menuHost(engine,
           onStart: () {}, onSkyward: () {}));
       expect(benchmarkEntry, findsNothing);
+      expect(find.byKey(const ValueKey('qa-graphics-probe-entry')), findsNothing);
       expect(find.byKey(const ValueKey('qa-benchmark-duration')), findsNothing);
       expect(find.byKey(const ValueKey('qa-benchmark-scene')), findsNothing);
       expect(find.text('ENDLESS ARCADE'), findsOneWidget);
@@ -140,6 +142,23 @@ void main() {
       expect(find.text('QA route test host'), findsOneWidget);
       expect(find.byType(QaBenchmarkScreen), findsNothing);
       expect(AudioPlayerService.diagnosticSummary, audioBefore);
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
+
+    testWidgets('disabled graphics probe refuses to schedule a workload',
+        (tester) async {
+      final navigator = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(routeHost(navigator));
+      navigator.currentState!.push<void>(MaterialPageRoute<void>(
+          builder: (_) => const QaGraphicsProbeScreen()));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('qa-graphics-start')), findsNothing);
+      expect(find.text('QA graphics probe disabled — RETURN'), findsOneWidget);
+      await tester.tap(find.text('QA graphics probe disabled — RETURN'));
+      await tester.pumpAndSettle();
+      expect(find.text('QA route test host'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
       expect(tester.takeException(), isNull);
       await expectStorageUnchanged();
     });
@@ -1808,6 +1827,147 @@ void main() {
       }
       await tester.pumpWidget(const SizedBox.shrink());
       expect(tester.takeException(), isNull);
+    });
+
+    test('graphics probe evidence rejects foreign, duplicate and late timings',
+        () {
+      final probe = QaGraphicsProbeEvidence();
+      probe.observe(1000000, 10);
+      probe.observe(1016667, 11);
+      probe.observe(1066667, 12);
+      ui.FrameTiming frame(int id, {int queue = 1000}) =>
+          timing_fixture.frame(number: id, wait: 1000, build: 2000,
+              queue: queue, raster: 30000);
+      probe.accept(frame(99));
+      probe.accept(frame(10));
+      probe.accept(frame(10));
+      probe.accept(frame(11, queue: -1));
+      probe.ownership.seal();
+      probe.observe(1083334, 13);
+      probe.accept(frame(12));
+      probe.ownership.freeze();
+      final snapshot = probe.report;
+      probe.accept(frame(13));
+      expect(probe.report, equals(snapshot));
+      expect(probe.callbacks, 3);
+      expect(probe.gaps.samples, 2);
+      expect(probe.gaps.totalHitches, 1);
+      expect(probe.timings.samples, 2);
+      expect(probe.timings.averageRasterMs, 30);
+      expect(probe.phases.invalidPhaseOrder, 1);
+      expect(probe.ownership.reportFields['matchedFrames'], 3);
+      expect(probe.ownership.reportFields['unmatchedTimings'], 2);
+      expect(probe.ownership.reportFields['matchedAfterSeal'], 1);
+      expect(probe.ownership.reportFields['allRegisteredMatched'], isTrue);
+    });
+
+    testWidgets('independent graphics probe measures three modes without gameplay',
+        (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final engine = TJEngine();
+      await engine.loadAll();
+      final audioBefore = AudioPlayerService.diagnosticSummary;
+      var ordinaryStarts = 0;
+      await tester.pumpWidget(menuHost(engine,
+          onStart: () => ordinaryStarts++,
+          onSkyward: () => ordinaryStarts++));
+      final entry = find.byKey(const ValueKey('qa-graphics-probe-entry'));
+      final selector = find.byKey(const ValueKey('qa-graphics-mode'));
+      final start = find.byKey(const ValueKey('qa-graphics-start'));
+      final active = find.byKey(const ValueKey('qa-graphics-active'));
+      final reportFinder = find.byKey(const ValueKey('qa-graphics-report-json'));
+      for (final mode in QaGraphicsProbeMode.values) {
+        await tester.ensureVisible(entry);
+        await tester.pump();
+        final launch = tester.widget<ElevatedButton>(entry).onPressed!;
+        launch();
+        launch();
+        await tester.pumpAndSettle();
+        expect(find.byType(QaGraphicsProbeScreen), findsOneWidget);
+        expect(tester.widget<DropdownButton>(selector).value,
+            QaGraphicsProbeMode.idle);
+        if (mode != QaGraphicsProbeMode.idle) {
+          await tester.tap(selector);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(mode.label).last);
+          await tester.pumpAndSettle();
+        }
+        await tester.tap(start);
+        await tester.pump();
+        expect(active, findsOneWidget);
+        expect(find.byType(GameScreen), findsNothing);
+        expect(find.byType(GameCanvas), findsNothing);
+        expect(find.byKey(const ValueKey('qa-graphics-circle')),
+            mode == QaGraphicsProbeMode.animated
+                ? findsOneWidget : findsNothing);
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        await tester.pump(const Duration(seconds: 10));
+        expect(reportFinder, findsNothing);
+        await tester.pump(QaGraphicsProbeScreen.drain);
+        await tester.pump();
+        expect(reportFinder, findsOneWidget);
+        final json = jsonDecode(
+            tester.widget<SelectableText>(reportFinder).data!)
+            as Map<String, dynamic>;
+        expect(json['reportType'], 'independentGraphicsProbe');
+        expect(json['mode'], mode.name);
+        expect(json['captureReason'], 'durationReached');
+        expect(json['renderBackend'], 'unverified');
+        final evidence = json['evidence'] as Map<String, dynamic>;
+        expect(evidence['callbackCount'],
+            mode == QaGraphicsProbeMode.idle ? 1 : greaterThan(1));
+        expect(evidence['frameOwnership']['receiptFrozen'], isTrue);
+        await tester.tap(find.text('RETURN TO MENU'));
+        await tester.pumpAndSettle();
+        expect(find.byType(QaGraphicsProbeScreen), findsNothing);
+        expect(tester.widget<ElevatedButton>(entry).onPressed, isNotNull);
+        expect(ordinaryStarts, 0);
+        expect(engine.wallet.balance, 4720);
+        expect(AudioPlayerService.diagnosticSummary, audioBefore);
+        await expectStorageUnchanged();
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('graphics probe cancellation and lifecycle interruption stop requests',
+        (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final navigator = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(routeHost(navigator));
+      for (final interrupted in [false, true]) {
+        navigator.currentState!.push<void>(MaterialPageRoute<void>(
+            builder: (_) => const QaGraphicsProbeScreen()));
+        await tester.pumpAndSettle();
+        final selector = find.byKey(const ValueKey('qa-graphics-mode'));
+        await tester.tap(selector);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(QaGraphicsProbeMode.animated.label).last);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('qa-graphics-start')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+        if (interrupted) {
+          tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+          tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+          await tester.pump(QaGraphicsProbeScreen.drain);
+          await tester.pump();
+          final json = jsonDecode(tester.widget<SelectableText>(find.byKey(
+              const ValueKey('qa-graphics-report-json'))).data!)
+              as Map<String, dynamic>;
+          expect(json['captureReason'], 'lifecycleInterrupted');
+        }
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(seconds: 12));
+        expect(find.byType(QaGraphicsProbeScreen), findsNothing);
+        expect(find.text('QA route test host'), findsOneWidget);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
     });
 
     testWidgets('cached score renderer owns resources per benchmark session',
