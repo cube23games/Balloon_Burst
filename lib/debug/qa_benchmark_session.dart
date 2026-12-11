@@ -275,6 +275,7 @@ class QaBenchmarkSession {
         // Older schema-1 reports may lack this additive diagnostic.
         'catchUpOverload': _catchUpEvidence(),
         'buildProvenance': _buildProvenance(),
+        'requestedRenderBackend': QaBenchmarkFlags.requestedRenderBackend,
         'scoreArtworkCache': scoreArtworkCache?.report,
         'paintCost': gameState.qaPaintCostStats?.reportFields,
         'frameGaps': gameState.qaFrameGapStats?.reportFields,

@@ -7,6 +7,11 @@ class QaBenchmarkFlags {
 
   static const bool enabled =
       bool.fromEnvironment('TJ45O_BENCHMARK', defaultValue: false);
+
+  // Build request, not a runtime backend observation. The signed APK
+  // manifest is checked separately in CI.
+  static const String requestedRenderBackend = String.fromEnvironment(
+      'TJ45O_REQUESTED_RENDER_BACKEND', defaultValue: 'unspecified');
 }
 
 

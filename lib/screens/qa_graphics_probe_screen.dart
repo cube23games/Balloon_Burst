@@ -223,6 +223,7 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
         'displayStart': _displayStart,
         'displayEnd': endDisplay,
         'renderBackend': 'unverified',
+        'requestedRenderBackend': QaBenchmarkFlags.requestedRenderBackend,
         'buildIdentifiers': {
           'commitSha': const String.fromEnvironment('TJ45O_BUILD_COMMIT'),
           'ciRunId': const String.fromEnvironment('TJ45O_BUILD_RUN_ID'),

@@ -541,6 +541,8 @@ void main() {
         });
         final diagnostics = section(report, 'diagnostics');
         expect(diagnostics['performanceHitches'], 0);
+        expect(diagnostics['requestedRenderBackend'],
+            QaBenchmarkFlags.requestedRenderBackend);
         expect(overloadFields(report), emptyOverload);
         for (final field in [
           'paintCost', 'frameGaps', 'flutterFrameTiming',
@@ -1915,6 +1917,8 @@ void main() {
         expect(json['mode'], mode.name);
         expect(json['captureReason'], 'durationReached');
         expect(json['renderBackend'], 'unverified');
+        expect(json['requestedRenderBackend'],
+            QaBenchmarkFlags.requestedRenderBackend);
         final evidence = json['evidence'] as Map<String, dynamic>;
         expect(evidence['callbackCount'],
             mode == QaGraphicsProbeMode.idle ? 1 : greaterThan(1));
