@@ -118,7 +118,9 @@ class QaNativeGraphicsActivity : Activity() {
             return
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        immersive()
+        // Install content before configuring fullscreen. Android 16 can
+        // throw in PhoneWindow.getInsetsController before decor creation.
+        // Apply immersive mode once the installed window receives focus.
         val layout = panel()
         layout.addView(TextView(this).apply {
             text = "QA NATIVE ANDROID PROBE\nNo Flutter rendering in this Activity.\n" +
@@ -134,15 +136,17 @@ class QaNativeGraphicsActivity : Activity() {
 
     @Suppress("DEPRECATION")
     private fun immersive() {
+        val decor = window.decorView
+        if (!decor.isAttachedToWindow) return
         if (Build.VERSION.SDK_INT >= 30) {
             window.setDecorFitsSystemWindows(false)
-            window.insetsController?.let {
+            decor.windowInsetsController?.let {
                 it.hide(WindowInsets.Type.systemBars())
                 it.systemBarsBehavior =
                     WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             }
         } else {
-            window.decorView.systemUiVisibility =
+            decor.systemUiVisibility =
                 View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
                 View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
                 View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
@@ -297,6 +301,9 @@ class QaNativeGraphicsActivity : Activity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && !running && !draining && !isFinishing && !isDestroyed) {
+            immersive()
+        }
         if (!hasFocus && (running || draining)) {
             cancel()
             finish()
