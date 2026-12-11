@@ -1,0 +1,462 @@
+package com.cube23.balloonburst
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.os.PowerManager
+import android.os.BatteryManager
+import android.os.Trace
+import android.view.Choreographer
+import android.view.FrameMetrics
+import android.view.View
+import android.view.Window
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import org.json.JSONObject
+
+/**
+ * Independent native Android Window/HWUI probe. No FlutterView, platform view,
+ * engine, game state, storage, audio, or recurring Flutter IPC in this Activity.
+ * Choreographer callbacks and window timings are not physical presents.
+ * The Flutter Activity remains stopped in the same app process.
+ */
+class QaNativeGraphicsActivity : Activity() {
+    private val main = Handler(Looper.getMainLooper())
+    private val choreographer by lazy { Choreographer.getInstance() }
+    private var view: Scene? = null
+    private var mode = ""
+    private var running = false
+    private var draining = false
+    private var firstNs = -1L
+    private var lastNs = -1L
+    private var wallStartNs = 0L
+    private var callbacks = 0L
+    private var invalidCallbacks = 0L
+    private var shortGaps = 0L
+    private var mediumGaps = 0L
+    private var longGaps = 0L
+    private var veryLongGaps = 0L
+    private var hitches = 0L
+    private var startupHitches = 0L
+    private var worstGapNs = 0L
+    private var drawCount = 0L
+    private var softwareDraws = 0L
+    private var metrics: NativeMetrics? = null
+    private var startEnvironment = JSONObject()
+    private var provenance = JSONObject()
+    private val stopTask = Runnable { stop("durationReached") }
+    private val watchdog = Runnable {
+        if (running && firstNs < 0) stop("noFrameCallback")
+    }
+
+    private val frame = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!running) return
+            if (firstNs < 0) {
+                firstNs = frameTimeNanos
+                wallStartNs = System.nanoTime()
+                metrics?.open(frameTimeNanos)
+                main.removeCallbacks(watchdog)
+                main.postDelayed(stopTask, 10000)
+                traceMark("TJ45B12_native_start")
+            }
+            callbacks++
+            if (lastNs >= 0) {
+                val gap = frameTimeNanos - lastNs
+                if (gap <= 0) {
+                    invalidCallbacks++
+                } else {
+                    worstGapNs = maxOf(worstGapNs, gap)
+                    when {
+                        gap <= 16700000L -> shortGaps++
+                        gap <= 33333333L -> mediumGaps++
+                        gap <= 50000000L -> longGaps++
+                        else -> veryLongGaps++
+                    }
+                    if (gap >= 35714286L) {
+                        hitches++
+                        if (frameTimeNanos - firstNs < 1000000000L) startupHitches++
+                    }
+                }
+            }
+            lastNs = frameTimeNanos
+            view?.let {
+                if (mode == "animated") {
+                    it.position = ((frameTimeNanos - firstNs) % 2000000000L) / 2000000000f
+                }
+                // For scheduled mode explicitly invalidate the static view.
+                // This asks HWUI to draw, not merely dispatch a callback.
+                it.invalidate()
+            }
+            if (mode != "idle") choreographer.postFrameCallback(this)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Only the private component in a benchmark APK can launch this.
+        provenance = try {
+            JSONObject(intent.getStringExtra("provenance") ?: "{}")
+        } catch (_: Exception) { JSONObject() }
+        if (provenance.optString("buildVariant") != "qa-benchmark") {
+            finish()
+            return
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        immersive()
+        val layout = panel()
+        layout.addView(TextView(this).apply {
+            text = "QA NATIVE ANDROID PROBE\nNo Flutter rendering in this Activity.\n" +
+                "10 seconds, then 1.5 seconds to collect late window timings.\n" +
+                "Back cancels; keep this window in focus."
+            textSize = 18f
+        })
+        button(layout, "STATIC — IDLE") { start("idle") }
+        button(layout, "STATIC — CONTINUOUS INVALIDATION") { start("scheduled") }
+        button(layout, "ANIMATED — ONE MOVING CIRCLE") { start("animated") }
+        button(layout, "RETURN TO FLUTTER PROBE") { finish() }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun immersive() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+            window.insetsController?.let {
+                it.hide(WindowInsets.Type.systemBars())
+                it.systemBarsBehavior =
+                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            window.decorView.systemUiVisibility =
+                View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+        }
+    }
+
+    private fun panel(): LinearLayout {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val padding = (24 * resources.displayMetrics.density).toInt()
+            setPadding(padding, padding, padding, padding)
+        }
+        setContentView(ScrollView(this).apply { addView(content) })
+        return content
+    }
+
+    private fun button(layout: LinearLayout, label: String, action: () -> Unit) {
+        layout.addView(Button(this).apply {
+            text = label
+            setOnClickListener { action() }
+        })
+    }
+
+    @Suppress("DEPRECATION")
+    private fun environment(): JSONObject {
+        val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val battery = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        val display = windowManager.defaultDisplay
+        val size = android.graphics.Point()
+        display.getRealSize(size)
+        return JSONObject().apply {
+            put("manufacturer", Build.MANUFACTURER)
+            put("model", Build.MODEL)
+            put("sdkInt", Build.VERSION.SDK_INT)
+            put("powerSaveMode", power.isPowerSaveMode)
+            put("thermalStatus", if (Build.VERSION.SDK_INT >= 29)
+                power.currentThermalStatus else JSONObject.NULL)
+            put("batteryPercent", battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY))
+            put("charging", battery.isCharging)
+            put("reportedRefreshHz", display.refreshRate.toDouble())
+            put("physicalWidth", size.x)
+            put("physicalHeight", size.y)
+            put("density", resources.displayMetrics.density.toDouble())
+            put("viewWidth", view?.width ?: 0)
+            put("viewHeight", view?.height ?: 0)
+        }
+    }
+
+    private fun start(selected: String) {
+        if (running || draining || isFinishing || !hasWindowFocus()) return
+        mode = selected
+        running = true
+        val scene = Scene(this)
+        view = scene
+        setContentView(scene)
+        immersive()
+        startEnvironment = environment()
+        metrics = NativeMetrics(window).also { it.attach() }
+        main.postDelayed(watchdog, 5000)
+        choreographer.postFrameCallback(frame)
+    }
+
+    private fun stop(reason: String) {
+        if (!running) return
+        running = false
+        draining = true
+        choreographer.removeFrameCallback(frame)
+        main.removeCallbacks(stopTask)
+        main.removeCallbacks(watchdog)
+        val stopNs = System.nanoTime()
+        metrics?.seal(stopNs)
+        traceMark("TJ45B12_native_stop")
+        val elapsed = if (firstNs >= 0) stopNs - wallStartNs else 0L
+        val endEnvironment = environment()
+        main.postDelayed({
+            if (!draining || isFinishing || isDestroyed) return@postDelayed
+            draining = false
+            val windowEvidence = metrics?.freeze() ?: JSONObject()
+            metrics = null
+            val json = JSONObject().apply {
+                put("schemaVersion", 1)
+                put("reportType", "nativeAndroidGraphicsProbe")
+                put("mode", mode)
+                put("captureReason", reason)
+                put("requestedDurationMilliseconds", 10000)
+                put("configuredDrainMilliseconds", 1500)
+                put("wallElapsedMicros", elapsed / 1000)
+                put("buildIdentifiers", provenance)
+                put("renderPath", "nativeAndroidViewCanvas")
+                put("staticSchedulingPolicy", "explicitViewInvalidation")
+                put("monotonicStartNs", if (firstNs >= 0) firstNs else JSONObject.NULL)
+                put("monotonicStopNs", stopNs)
+                put("physicalPresentationVerified", false)
+                put("environmentStart", startEnvironment)
+                put("environmentEnd", endEnvironment)
+                put("evidence", JSONObject().apply {
+                    put("callbackCount", callbacks)
+                    put("callbackSpanMicros", if (firstNs >= 0) (lastNs - firstNs) / 1000 else 0)
+                    put("nonIncreasingTimestamps", invalidCallbacks)
+                    put("callbackGaps", JSONObject().apply {
+                        put("atMost16_7Ms", shortGaps)
+                        put("over16_7To33_3Ms", mediumGaps)
+                        put("over33_3To50Ms", longGaps)
+                        put("over50Ms", veryLongGaps)
+                        put("hitches", hitches)
+                        put("firstSecondHitches", startupHitches)
+                        put("laterHitches", hitches - startupHitches)
+                        put("hitchThresholdMs", 35.714286)
+                        put("worstMs", worstGapNs / 1e6)
+                    })
+                    put("canvasDrawCount", drawCount)
+                    put("softwareCanvasDrawCount", softwareDraws)
+                    put("nativeWindowFrameMetrics", windowEvidence)
+                })
+            }.toString(2)
+            showReport(json)
+        }, 1500)
+    }
+
+    private fun showReport(json: String) {
+        val content = panel()
+        button(content, "COPY JSON") {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("Native graphics probe", json))
+            Toast.makeText(this, "Report copied", Toast.LENGTH_SHORT).show()
+        }
+        button(content, "RETURN TO FLUTTER PROBE") {
+            setResult(RESULT_OK)
+            finish()
+        }
+        content.addView(TextView(this).apply {
+            text = json
+            setTextIsSelectable(true)
+        })
+    }
+
+    private fun cancel() {
+        running = false
+        draining = false
+        choreographer.removeFrameCallback(frame)
+        main.removeCallbacksAndMessages(null)
+        metrics?.freeze()
+        metrics = null
+    }
+
+    override fun onPause() {
+        val interrupted = running || draining
+        cancel()
+        super.onPause()
+        if (interrupted) finish()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus && (running || draining)) {
+            cancel()
+            finish()
+        }
+    }
+
+    override fun onDestroy() {
+        cancel()
+        view = null
+        super.onDestroy()
+    }
+
+    private fun traceMark(label: String) {
+        if (Build.VERSION.SDK_INT >= 29 && Trace.isEnabled()) {
+            Trace.beginSection(label)
+            Trace.endSection()
+        }
+    }
+
+    private inner class Scene(context: Context) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        var position = 0f
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            if (running && firstNs >= 0) {
+                drawCount++
+                if (drawCount == 1L) {
+                    startEnvironment.put("viewWidth", width)
+                    startEnvironment.put("viewHeight", height)
+                }
+                if (!canvas.isHardwareAccelerated) softwareDraws++
+            }
+            canvas.drawColor(Color.rgb(16, 34, 56))
+            if (mode == "animated") {
+                val dp = resources.displayMetrics.density
+                val travel = (width - 48 * dp).coerceAtLeast(0f)
+                canvas.drawCircle(24 * dp + travel * position, height / 2f, 18 * dp, paint)
+            }
+        }
+    }
+}
+
+/** Window-level interval filter; not exact callback-to-present correlation.
+ * Timestamp is INTENDED_VSYNC_TIMESTAMP, same monotonic domain as Choreographer.
+ * Retain only aggregates; freeze before rendering the report.
+ */
+private class NativeMetrics(private val window: Window) {
+    private val lock = Any()
+    private var worker: HandlerThread? = null
+    private var listener: Window.OnFrameMetricsAvailableListener? = null
+    private var status = "notStarted"
+    private var startNs = Long.MAX_VALUE
+    private var endNs = Long.MAX_VALUE
+    private var frozen = false
+    private var samples = 0L
+    private var invalid = 0L
+    private var outside = 0L
+    private var drops = 0L
+    private var firstDraw = 0L
+    private var deadlines = 0L
+    private var missed = 0L
+    private val values = linkedMapOf(
+        "total" to Metric(FrameMetrics.TOTAL_DURATION),
+        "draw" to Metric(FrameMetrics.DRAW_DURATION),
+        "sync" to Metric(FrameMetrics.SYNC_DURATION),
+        "commandIssue" to Metric(FrameMetrics.COMMAND_ISSUE_DURATION),
+        "swapBuffers" to Metric(FrameMetrics.SWAP_BUFFERS_DURATION)
+    )
+
+    fun attach() {
+        if (Build.VERSION.SDK_INT < 26) {
+            status = "unsupportedSdk"
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 31) values["gpu"] = Metric(FrameMetrics.GPU_DURATION)
+        val thread = HandlerThread("tj45b12-native-metrics").apply { start() }
+        val callback = Window.OnFrameMetricsAvailableListener { _, frame, dropped ->
+            synchronized(lock) {
+                if (!frozen) {
+                    drops += dropped.coerceAtLeast(0).toLong()
+                    val timestamp = frame.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)
+                    val total = frame.getMetric(FrameMetrics.TOTAL_DURATION)
+                    if (timestamp < 0 || total < 0) {
+                        invalid++
+                    } else if (timestamp < startNs || timestamp > endNs) {
+                        outside++
+                    } else {
+                        samples++
+                        if (frame.getMetric(FrameMetrics.FIRST_DRAW_FRAME) == 1L) firstDraw++
+                        for (metric in values.values) metric.record(frame.getMetric(metric.id))
+                        if (Build.VERSION.SDK_INT >= 31) {
+                            val deadline = frame.getMetric(FrameMetrics.DEADLINE)
+                            if (deadline > 0) {
+                                deadlines++
+                                if (total >= deadline) missed++
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            window.addOnFrameMetricsAvailableListener(callback, Handler(thread.looper))
+            listener = callback
+            worker = thread
+            status = "enabled"
+        } catch (_: Exception) {
+            thread.quitSafely()
+            status = "attachFailed"
+        }
+    }
+
+    fun open(timestampNs: Long) = synchronized(lock) { startNs = timestampNs }
+    fun seal(timestampNs: Long) = synchronized(lock) { endNs = timestampNs }
+
+    fun freeze(): JSONObject {
+        val snapshot = synchronized(lock) {
+            frozen = true
+            JSONObject().apply {
+                put("status", status)
+                put("scope", "nativeWindow-intendedVsyncInterval-notPhysicalPresentation")
+                put("sampleCount", samples)
+                put("invalidSampleCount", invalid)
+                put("outsideIntervalCount", outside)
+                put("listenerDropCount", drops)
+                put("firstDrawFrameCount", firstDraw)
+                put("validDeadlineCount", deadlines)
+                put("missedDeadlineCount", missed)
+                put("durations", JSONObject().apply {
+                    for ((name, metric) in values) put(name, metric.report())
+                })
+            }
+        }
+        listener?.let {
+            try { window.removeOnFrameMetricsAvailableListener(it) } catch (_: Exception) {}
+        }
+        listener = null
+        worker?.quitSafely()
+        worker = null
+        return snapshot
+    }
+
+    private class Metric(val id: Int) {
+        private var count = 0L
+        private var sum = 0.0
+        private var worst = 0L
+        private var overBudget = 0L
+        fun record(ns: Long) {
+            if (ns < 0) return
+            count++
+            sum += ns.toDouble()
+            worst = maxOf(worst, ns)
+            if (ns > 16666667L) overBudget++
+        }
+        fun report() = JSONObject().apply {
+            put("sampleCount", count)
+            put("averageMs", if (count > 0) sum / count / 1e6 else JSONObject.NULL)
+            put("worstMs", if (count > 0) worst / 1e6 else JSONObject.NULL)
+            put("over16_7MsCount", overBudget)
+        }
+    }
+}

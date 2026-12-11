@@ -46,6 +46,7 @@ jobs:
         run: |
           bash -n tools/build_apk_with_network_retry.sh
           python3 tools/qa_render_backend_manifest.py self-test
+          python3 tools/qa_native_probe_manifest.py self-test
           python3 tools/tj45n_correlate.py --self-test
           flutter test --dart-define=TJ45O_PAINT_COST=true test/qa_paint_cost_stats_test.dart
           flutter pub get
@@ -379,6 +380,7 @@ jobs:
           flutter pub get
           bash tools/build_apk_with_network_retry.sh qa-benchmark
           cp build/app/outputs/flutter-apk/app-release.apk artifacts/balloon-burst-internal-qa-benchmark.apk
+          git diff --exit-code -- android/app/src/main/AndroidManifest.xml
 
       - name: Build TJ-45O-B Impeller-disabled benchmark QA APK (NOT FOR RELEASE)
         if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
@@ -512,6 +514,14 @@ jobs:
           python3 tools/qa_render_backend_manifest.py verify default "$RUNNER_TEMP/benchmark-default-manifest.txt"
           python3 tools/qa_render_backend_manifest.py verify impellerDisabled "$RUNNER_TEMP/benchmark-legacy-manifest.txt"
           python3 tools/qa_render_backend_manifest.py verify default "$RUNNER_TEMP/benchmark-public-manifest.txt"
+          for apk in artifacts/*.apk; do
+            native_expected=absent
+            if [[ "$apk" == "$benchmark" || "$apk" == "$benchmark_legacy" ]]; then
+              native_expected=private
+            fi
+            "$aapt" dump xmltree "$apk" AndroidManifest.xml > "$RUNNER_TEMP/native-probe-manifest.txt"
+            python3 tools/qa_native_probe_manifest.py verify "$native_expected" "$RUNNER_TEMP/native-probe-manifest.txt"
+          done
           {
             echo "### Stable APK signing verified"
             echo "- Public and internal QA share SHA-256 certificate: \`$qa_cert\`"

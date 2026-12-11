@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
 
@@ -154,6 +155,7 @@ void main() {
           builder: (_) => const QaGraphicsProbeScreen()));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('qa-graphics-start')), findsNothing);
+      expect(find.byKey(const ValueKey('qa-native-graphics-start')), findsNothing);
       expect(find.text('QA graphics probe disabled — RETURN'), findsOneWidget);
       await tester.tap(find.text('QA graphics probe disabled — RETURN'));
       await tester.pumpAndSettle();
@@ -1861,6 +1863,46 @@ void main() {
       expect(probe.ownership.reportFields['unmatchedTimings'], 2);
       expect(probe.ownership.reportFields['matchedAfterSeal'], 1);
       expect(probe.ownership.reportFields['allRegisteredMatched'], isTrue);
+    });
+
+    testWidgets('native graphics launch is single-flight and does not start Flutter probe',
+        (tester) async {
+      const channel = MethodChannel('com.cube23.balloonburst/lifecycle');
+      final pending = Completer<bool>();
+      var launches = 0;
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'launchQaNativeGraphics');
+        final args = jsonDecode(call.arguments as String) as Map<String, dynamic>;
+        expect(args['requestedRenderBackend'], QaBenchmarkFlags.requestedRenderBackend);
+        launches++;
+        return pending.future;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final navigator = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(routeHost(navigator));
+      navigator.currentState!.push<void>(MaterialPageRoute<void>(
+          builder: (_) => const QaGraphicsProbeScreen()));
+      await tester.pumpAndSettle();
+      final native = find.byKey(const ValueKey('qa-native-graphics-start'));
+      final flutter = find.byKey(const ValueKey('qa-graphics-start'));
+      await tester.ensureVisible(native);
+      await tester.pump();
+      final launch = tester.widget<ElevatedButton>(native).onPressed!;
+      launch();
+      launch();
+      await tester.pump();
+      expect(launches, 1);
+      expect(tester.widget<ElevatedButton>(native).onPressed, isNull);
+      expect(tester.widget<ElevatedButton>(flutter).onPressed, isNull);
+      expect(find.byKey(const ValueKey('qa-graphics-active')), findsNothing);
+      pending.complete(true);
+      await tester.pumpAndSettle();
+      expect(tester.widget<ElevatedButton>(native).onPressed, isNotNull);
+      expect(tester.widget<ElevatedButton>(flutter).onPressed, isNotNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
     });
 
     testWidgets('independent graphics probe measures three modes without gameplay',

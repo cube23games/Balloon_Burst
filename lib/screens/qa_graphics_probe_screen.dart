@@ -104,6 +104,7 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
   bool _measuring = false;
   bool _listening = false;
   bool _closing = false;
+  bool _nativeLaunching = false;
   int? _firstFrameUs;
   double _position = 0;
   Map<String, Object?>? _displayStart;
@@ -131,8 +132,35 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
     };
   }
 
+  Future<void> _launchNative() async {
+    if (!QaBenchmarkFlags.enabled || _started || _closing || _nativeLaunching ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        ModalRoute.of(context)?.animation?.status != AnimationStatus.completed) {
+      return;
+    }
+    setState(() => _nativeLaunching = true);
+    try {
+      await const MethodChannel('com.cube23.balloonburst/lifecycle')
+          .invokeMethod<bool>('launchQaNativeGraphics', jsonEncode({
+        'commitSha': const String.fromEnvironment('TJ45O_BUILD_COMMIT'),
+        'ciRunId': const String.fromEnvironment('TJ45O_BUILD_RUN_ID'),
+        'ciRunNumber': const String.fromEnvironment('TJ45O_BUILD_RUN_NUMBER'),
+        'ciRunAttempt': const String.fromEnvironment('TJ45O_BUILD_RUN_ATTEMPT'),
+        'buildVariant': const String.fromEnvironment('TJ45O_BUILD_VARIANT'),
+        'requestedRenderBackend': QaBenchmarkFlags.requestedRenderBackend,
+      }));
+    } catch (_) {
+      if (mounted && !_closing) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Native graphics probe unavailable')));
+      }
+    } finally {
+      if (mounted && !_closing) setState(() => _nativeLaunching = false);
+    }
+  }
+
   void _start() {
-    if (!QaBenchmarkFlags.enabled || _started || _closing ||
+    if (!QaBenchmarkFlags.enabled || _started || _closing || _nativeLaunching ||
         ModalRoute.of(context)?.isCurrent != true ||
         ModalRoute.of(context)?.animation?.status != AnimationStatus.completed) {
       return;
@@ -344,8 +372,13 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
                       ),
                       ElevatedButton(
                         key: const ValueKey('qa-graphics-start'),
-                        onPressed: _start,
+                        onPressed: _nativeLaunching ? null : _start,
                         child: const Text('START 10-SECOND PROBE'),
+                      ),
+                      ElevatedButton(
+                        key: const ValueKey('qa-native-graphics-start'),
+                        onPressed: _nativeLaunching ? null : _launchNative,
+                        child: const Text('OPEN NATIVE ANDROID PROBE'),
                       ),
                     ],
                   )),

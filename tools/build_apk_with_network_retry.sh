@@ -121,16 +121,19 @@ cleanup() {
   exit "$result"
 }
 trap cleanup EXIT
-if [[ "$requested_backend" == impellerDisabled ]]; then
+if [[ "$mode" == qa-benchmark ]]; then
   backup_candidate="$(mktemp "${RUNNER_TEMP:-/tmp}/balloon-manifest.XXXXXXXX.xml")"
   if ! cp "$manifest" "$backup_candidate"; then
     rm -f "$backup_candidate"
     exit 1
   fi
   manifest_backup="$backup_candidate"
-  # Only change the application metadata in this one QA build; restore
-  # the exact original bytes on success or failure.
-  python3 tools/qa_render_backend_manifest.py opt-out "$manifest"
+  # Declare the non-exported native probe ONLY in controlled benchmark APKs.
+  # Restore the exact original bytes on success or failure.
+  python3 tools/qa_native_probe_manifest.py add "$manifest"
+  if [[ "$requested_backend" == impellerDisabled ]]; then
+    python3 tools/qa_render_backend_manifest.py opt-out "$manifest"
+  fi
 fi
 
 for attempt in 1 2 3; do

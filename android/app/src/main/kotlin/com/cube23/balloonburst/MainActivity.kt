@@ -3,6 +3,9 @@ package com.cube23.balloonburst
 import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
+import android.content.Intent
+import android.content.ComponentName
+import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.os.Build
 import android.os.Handler
@@ -21,6 +24,8 @@ class MainActivity : FlutterActivity() {
     private var qaWindowProbe: QaWindowFrameMetrics? = null
     private var lifecycleChannel: MethodChannel? = null
     private var sentPaused = false
+    private var nativeGraphicsResult: MethodChannel.Result? = null
+    private val nativeGraphicsRequest = 4512
     // TJ-45N: QA trace markers only; no per-frame listeners or new scheduling.
     private var qaSlowFrameMarkers = 0
     private val qaMaxSlowFrameMarkers = 32
@@ -50,6 +55,34 @@ class MainActivity : FlutterActivity() {
         lifecycleChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
                 "getDeviceDiagnostics" -> result.success(buildDeviceDiagnostics())
+                "launchQaNativeGraphics" -> {
+                    // The component is absent from every non-benchmark APK.
+                    // A Dart flag or an externally supplied Intent is not a gate.
+                    val component = ComponentName(this, QaNativeGraphicsActivity::class.java)
+                    val permitted = try {
+                        @Suppress("DEPRECATION")
+                        val info = packageManager.getActivityInfo(component, 0)
+                        info.enabled && !info.exported
+                    } catch (_: PackageManager.NameNotFoundException) {
+                        false
+                    }
+                    val provenance = call.arguments as? String
+                    if (!permitted || provenance == null || provenance.length > 2048) {
+                        result.error("qa-disabled", "Native graphics probe unavailable", null)
+                    } else if (nativeGraphicsResult != null || !hasWindowFocus()) {
+                        result.error("qa-busy", "Native graphics probe already launching", null)
+                    } else {
+                        nativeGraphicsResult = result
+                        try {
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(Intent().setComponent(component)
+                                .putExtra("provenance", provenance), nativeGraphicsRequest)
+                        } catch (e: Exception) {
+                            nativeGraphicsResult = null
+                            result.error("qa-launch", e.message, null)
+                        }
+                    }
+                }
                 "getQaFrameClockAnchor" -> result.success(
                     mapOf(
                         // System.nanoTime is the native monotonic-clock anchor.
@@ -138,7 +171,19 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    @Deprecated("Activity result bridge for the isolated QA activity")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == nativeGraphicsRequest) {
+            val pending = nativeGraphicsResult
+            nativeGraphicsResult = null
+            pending?.success(resultCode == Activity.RESULT_OK)
+        }
+    }
+
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        nativeGraphicsResult?.error("qa-detached", "Flutter engine detached", null)
+        nativeGraphicsResult = null
         qaWindowProbe?.stop()
         qaWindowChannel?.setMethodCallHandler(null)
         qaWindowChannel = null
