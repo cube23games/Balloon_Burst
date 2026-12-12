@@ -545,6 +545,8 @@ void main() {
         expect(diagnostics['performanceHitches'], 0);
         expect(diagnostics['requestedRenderBackend'],
             QaBenchmarkFlags.requestedRenderBackend);
+        expect(diagnostics['requestedRenderSurface'],
+            QaBenchmarkFlags.requestedRenderSurface);
         expect(overloadFields(report), emptyOverload);
         for (final field in [
           'paintCost', 'frameGaps', 'flutterFrameTiming',
@@ -1907,6 +1909,17 @@ void main() {
 
     testWidgets('independent graphics probe measures three modes without gameplay',
         (tester) async {
+      const surfaceChannel = MethodChannel('com.cube23.balloonburst/lifecycle');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var surfaceQueries = 0;
+      messenger.setMockMethodCallHandler(surfaceChannel, (call) async {
+        if (call.method != 'getQaRenderSurface') return null;
+        surfaceQueries++;
+        return <String, Object>{'observedSurface': 'textureView',
+          'matchingViewCount': 1, 'scope': 'attachedViewAfterDrain',
+          'manifestTextureRequested': true};
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(surfaceChannel, null));
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       final engine = TJEngine();
       await engine.loadAll();
@@ -1961,6 +1974,10 @@ void main() {
         expect(json['renderBackend'], 'unverified');
         expect(json['requestedRenderBackend'],
             QaBenchmarkFlags.requestedRenderBackend);
+        expect(json['requestedRenderSurface'], QaBenchmarkFlags.requestedRenderSurface);
+        expect(json['renderSurfaceObservation']['observedSurface'], 'textureView');
+        expect(json['renderSurfaceObservation']['scope'], 'attachedViewAfterDrain');
+        expect(surfaceQueries, mode.index + 1);
         final evidence = json['evidence'] as Map<String, dynamic>;
         expect(evidence['callbackCount'],
             mode == QaGraphicsProbeMode.idle ? 1 : greaterThan(1));

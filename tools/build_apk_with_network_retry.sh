@@ -4,19 +4,23 @@
 set -euo pipefail
 
 if [[ $# -ne 1 ]]; then
-  echo "Usage: bash tools/build_apk_with_network_retry.sh public|qa|qa-glow|qa-aura-v2|qa-frame-diag|qa-frame-phases|qa-android-presentation|qa-ui-build|qa-frame-scheduler|qa-wall-clock|qa-frame-request|qa-native-handoff|qa-clock-epoch|qa-app-frame|qa-paint-cost|qa-benchmark|qa-benchmark-legacy" >&2
+  echo "Usage: bash tools/build_apk_with_network_retry.sh public|qa|qa-glow|qa-aura-v2|qa-frame-diag|qa-frame-phases|qa-android-presentation|qa-ui-build|qa-frame-scheduler|qa-wall-clock|qa-frame-request|qa-native-handoff|qa-clock-epoch|qa-app-frame|qa-paint-cost|qa-benchmark|qa-benchmark-legacy|qa-benchmark-texture" >&2
   exit 64
 fi
-if [[ "$1" != public && "$1" != qa && "$1" != qa-glow && "$1" != qa-aura-v2 && "$1" != qa-frame-diag && "$1" != qa-frame-phases && "$1" != qa-android-presentation && "$1" != qa-ui-build && "$1" != qa-frame-scheduler && "$1" != qa-wall-clock && "$1" != qa-frame-request && "$1" != qa-native-handoff && "$1" != qa-clock-epoch && "$1" != qa-app-frame && "$1" != qa-paint-cost && "$1" != qa-benchmark && "$1" != qa-benchmark-legacy ]]; then
-  echo "Usage: bash tools/build_apk_with_network_retry.sh public|qa|qa-glow|qa-aura-v2|qa-frame-diag|qa-frame-phases|qa-android-presentation|qa-ui-build|qa-frame-scheduler|qa-wall-clock|qa-frame-request|qa-native-handoff|qa-clock-epoch|qa-app-frame|qa-paint-cost|qa-benchmark|qa-benchmark-legacy" >&2
+if [[ "$1" != public && "$1" != qa && "$1" != qa-glow && "$1" != qa-aura-v2 && "$1" != qa-frame-diag && "$1" != qa-frame-phases && "$1" != qa-android-presentation && "$1" != qa-ui-build && "$1" != qa-frame-scheduler && "$1" != qa-wall-clock && "$1" != qa-frame-request && "$1" != qa-native-handoff && "$1" != qa-clock-epoch && "$1" != qa-app-frame && "$1" != qa-paint-cost && "$1" != qa-benchmark && "$1" != qa-benchmark-legacy && "$1" != qa-benchmark-texture ]]; then
+  echo "Usage: bash tools/build_apk_with_network_retry.sh public|qa|qa-glow|qa-aura-v2|qa-frame-diag|qa-frame-phases|qa-android-presentation|qa-ui-build|qa-frame-scheduler|qa-wall-clock|qa-frame-request|qa-native-handoff|qa-clock-epoch|qa-app-frame|qa-paint-cost|qa-benchmark|qa-benchmark-legacy|qa-benchmark-texture" >&2
   exit 64
 fi
 
 mode="$1"
 requested_backend=default
+requested_surface=default
 if [[ "$mode" == qa-benchmark-legacy ]]; then
   mode=qa-benchmark
   requested_backend=impellerDisabled
+elif [[ "$mode" == qa-benchmark-texture ]]; then
+  mode=qa-benchmark
+  requested_surface=textureView
 fi
 : "${GITHUB_RUN_NUMBER:?A CI run number is required for monotonically increasing APK versionCode}"
 
@@ -93,6 +97,7 @@ if [[ "$mode" == qa-benchmark ]]; then
     "--dart-define=TJ45O_BUILD_RUN_ATTEMPT=$GITHUB_RUN_ATTEMPT"
     "--dart-define=TJ45O_BUILD_VARIANT=$mode"
     "--dart-define=TJ45O_REQUESTED_RENDER_BACKEND=$requested_backend"
+    "--dart-define=TJ45O_REQUESTED_RENDER_SURFACE=$requested_surface"
     --dart-define=ENABLE_QA_AUTOTAP=true
     --dart-define=TJ45O_BENCHMARK=true
     --dart-define=TJ45B_GLOW_AURA_V2=true
@@ -134,10 +139,13 @@ if [[ "$mode" == qa-benchmark ]]; then
   if [[ "$requested_backend" == impellerDisabled ]]; then
     python3 tools/qa_render_backend_manifest.py opt-out "$manifest"
   fi
+  if [[ "$requested_surface" == textureView ]]; then
+    python3 tools/qa_render_surface_manifest.py opt-in "$manifest"
+  fi
 fi
 
 for attempt in 1 2 3; do
-  echo "=== Balloon Burst $mode ($requested_backend) signed build attempt $attempt/3 ==="
+  echo "=== Balloon Burst $mode ($requested_backend, $requested_surface) signed build attempt $attempt/3 ==="
   if "${command[@]}" 2>&1 | tee "$log"; then
     echo "PASS: $mode APK compiled on attempt $attempt."
     exit 0

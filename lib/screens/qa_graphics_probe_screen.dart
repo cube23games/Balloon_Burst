@@ -234,10 +234,21 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
     final endDisplay = _display();
     final wallUs = _wall.elapsedMicroseconds;
     // No report or drain overlay is painted during receipt collection.
-    _drainTimer = Timer(QaGraphicsProbeScreen.drain, () {
+    _drainTimer = Timer(QaGraphicsProbeScreen.drain, () async {
       if (!mounted || _closing) return;
       _evidence.ownership.freeze();
       _removeTimingListener();
+      // Inspect after measurement and receipt freeze, never on a frame callback.
+      Map<String, Object?> surface = const {'observedSurface': 'unverified'};
+      try {
+        final snapshot = await const MethodChannel('com.cube23.balloonburst/lifecycle')
+            .invokeMapMethod<String, Object?>('getQaRenderSurface')
+            .timeout(const Duration(seconds: 2));
+        if (snapshot != null) surface = snapshot;
+      } catch (_) {
+        // Missing platform channel or unavailable view is not runtime evidence.
+      }
+      if (!mounted || _closing) return;
       final json = const JsonEncoder.withIndent('  ').convert({
         'schemaVersion': 1,
         'reportType': 'independentGraphicsProbe',
@@ -251,6 +262,8 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
         'displayStart': _displayStart,
         'displayEnd': endDisplay,
         'renderBackend': 'unverified',
+        'requestedRenderSurface': QaBenchmarkFlags.requestedRenderSurface,
+        'renderSurfaceObservation': surface,
         'requestedRenderBackend': QaBenchmarkFlags.requestedRenderBackend,
         'buildIdentifiers': {
           'commitSha': const String.fromEnvironment('TJ45O_BUILD_COMMIT'),

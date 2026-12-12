@@ -276,6 +276,7 @@ class QaBenchmarkSession {
         'catchUpOverload': _catchUpEvidence(),
         'buildProvenance': _buildProvenance(),
         'requestedRenderBackend': QaBenchmarkFlags.requestedRenderBackend,
+        'requestedRenderSurface': QaBenchmarkFlags.requestedRenderSurface,
         'scoreArtworkCache': scoreArtworkCache?.report,
         'paintCost': gameState.qaPaintCostStats?.reportFields,
         'frameGaps': gameState.qaFrameGapStats?.reportFields,

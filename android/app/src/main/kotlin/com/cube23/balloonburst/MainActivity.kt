@@ -13,6 +13,11 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterSurfaceView
+import io.flutter.embedding.android.FlutterTextureView
+import io.flutter.embedding.android.RenderMode
+import android.view.View
+import android.view.ViewGroup
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.Executor
@@ -44,6 +49,43 @@ class MainActivity : FlutterActivity() {
     private val focusPauseDelayMs = 250L
     private val screenshotSuppressMs = 2600L
 
+    // Immutable packaged QA configuration; ordinary builds defer to Flutter.
+    private fun qaTextureRequested(): Boolean {
+        @Suppress("DEPRECATION")
+        val info = packageManager.getApplicationInfo(packageName, PackageManager.GET_META_DATA)
+        return info.metaData?.getBoolean("com.cube23.balloonburst.QaTextureView", false) == true
+    }
+
+    override fun getRenderMode(): RenderMode =
+        if (qaTextureRequested()) RenderMode.texture else super.getRenderMode()
+
+    // Inspect the installed view hierarchy, not the requested render mode.
+    // Called outside the measured interval; no frame listener is installed.
+    private fun qaRenderSurfaceSnapshot(): Map<String, Any> {
+        val matches = mutableListOf<View>()
+        fun visit(view: View) {
+            if (view is FlutterSurfaceView || view is FlutterTextureView) matches.add(view)
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) visit(view.getChildAt(i))
+            }
+        }
+        visit(window.decorView)
+        val view = matches.singleOrNull()
+        val actual = when {
+            view is FlutterSurfaceView && view.isAttachedToWindow &&
+                view.holder.surface.isValid -> "surfaceView"
+            view is FlutterTextureView && view.isAttachedToWindow &&
+                view.isAvailable -> "textureView"
+            else -> "unverified"
+        }
+        return mapOf(
+            "observedSurface" to actual,
+            "matchingViewCount" to matches.size,
+            "scope" to "attachedViewAfterDrain",
+            "manifestTextureRequested" to qaTextureRequested()
+        )
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
@@ -55,6 +97,7 @@ class MainActivity : FlutterActivity() {
         lifecycleChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
                 "getDeviceDiagnostics" -> result.success(buildDeviceDiagnostics())
+                "getQaRenderSurface" -> result.success(qaRenderSurfaceSnapshot())
                 "launchQaNativeGraphics" -> {
                     // The component is absent from every non-benchmark APK.
                     // A Dart flag or an externally supplied Intent is not a gate.

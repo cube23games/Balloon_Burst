@@ -12,6 +12,8 @@ class QaBenchmarkFlags {
   // manifest is checked separately in CI.
   static const String requestedRenderBackend = String.fromEnvironment(
       'TJ45O_REQUESTED_RENDER_BACKEND', defaultValue: 'unspecified');
+  static const String requestedRenderSurface = String.fromEnvironment(
+      'TJ45O_REQUESTED_RENDER_SURFACE', defaultValue: 'unspecified');
 }
 
 

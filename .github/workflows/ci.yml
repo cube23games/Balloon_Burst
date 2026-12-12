@@ -46,6 +46,7 @@ jobs:
         run: |
           bash -n tools/build_apk_with_network_retry.sh
           python3 tools/qa_render_backend_manifest.py self-test
+          python3 tools/qa_render_surface_manifest.py self-test
           python3 tools/qa_native_probe_manifest.py self-test
           python3 tools/tj45n_correlate.py --self-test
           flutter test --dart-define=TJ45O_PAINT_COST=true test/qa_paint_cost_stats_test.dart
@@ -395,6 +396,19 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk artifacts/balloon-burst-internal-qa-benchmark-legacy.apk
           git diff --exit-code -- android/app/src/main/AndroidManifest.xml
 
+      - name: Build TJ-45O-B TextureView benchmark QA APK (NOT FOR RELEASE)
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        env:
+          BB_SIGNING_STORE_PASSWORD: ${{ secrets.BB_SIGNING_STORE_PASSWORD }}
+          BB_SIGNING_KEY_ALIAS: ${{ secrets.BB_SIGNING_KEY_ALIAS }}
+          BB_SIGNING_KEY_PASSWORD: ${{ secrets.BB_SIGNING_KEY_PASSWORD }}
+        run: |
+          flutter clean
+          flutter pub get
+          bash tools/build_apk_with_network_retry.sh qa-benchmark-texture
+          cp build/app/outputs/flutter-apk/app-release.apk artifacts/balloon-burst-internal-qa-benchmark-texture.apk
+          git diff --exit-code -- android/app/src/main/AndroidManifest.xml
+
       - name: Verify signatures and incrementing versionCode
         if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         shell: bash
@@ -448,6 +462,7 @@ jobs:
           paint_cost="artifacts/balloon-burst-internal-qa-paint-cost.apk"
           benchmark="artifacts/balloon-burst-internal-qa-benchmark.apk"
           benchmark_legacy="artifacts/balloon-burst-internal-qa-benchmark-legacy.apk"
+          benchmark_texture="artifacts/balloon-burst-internal-qa-benchmark-texture.apk"
           public_cert="$(cert_sha "$public")"
           qa_cert="$(cert_sha "$qa")"
           glow_cert="$(cert_sha "$glow")"
@@ -465,6 +480,7 @@ jobs:
           paint_cost_cert="$(cert_sha "$paint_cost")"
           benchmark_cert="$(cert_sha "$benchmark")"
           benchmark_legacy_cert="$(cert_sha "$benchmark_legacy")"
+          benchmark_texture_cert="$(cert_sha "$benchmark_texture")"
           public_version="$(version_code "$public")"
           qa_version="$(version_code "$qa")"
           glow_version="$(version_code "$glow")"
@@ -482,8 +498,9 @@ jobs:
           paint_cost_version="$(version_code "$paint_cost")"
           benchmark_version="$(version_code "$benchmark")"
           benchmark_legacy_version="$(version_code "$benchmark_legacy")"
+          benchmark_texture_version="$(version_code "$benchmark_texture")"
 
-          if [[ -z "$public_cert" || "$public_cert" != "$qa_cert" || "$public_cert" != "$glow_cert" || "$public_cert" != "$aura_cert" || "$public_cert" != "$diag_cert" || "$public_cert" != "$phases_cert" || "$public_cert" != "$androidp_cert" || "$public_cert" != "$uibuild_cert" || "$public_cert" != "$scheduler_cert" || "$public_cert" != "$wall_cert" || "$public_cert" != "$frame_request_cert" || "$public_cert" != "$native_handoff_cert" || "$public_cert" != "$clock_epoch_cert" || "$public_cert" != "$app_frame_cert" || "$public_cert" != "$paint_cost_cert" || "$public_cert" != "$benchmark_cert" || "$public_cert" != "$benchmark_legacy_cert" ]]; then
+          if [[ -z "$public_cert" || "$public_cert" != "$qa_cert" || "$public_cert" != "$glow_cert" || "$public_cert" != "$aura_cert" || "$public_cert" != "$diag_cert" || "$public_cert" != "$phases_cert" || "$public_cert" != "$androidp_cert" || "$public_cert" != "$uibuild_cert" || "$public_cert" != "$scheduler_cert" || "$public_cert" != "$wall_cert" || "$public_cert" != "$frame_request_cert" || "$public_cert" != "$native_handoff_cert" || "$public_cert" != "$clock_epoch_cert" || "$public_cert" != "$app_frame_cert" || "$public_cert" != "$paint_cost_cert" || "$public_cert" != "$benchmark_cert" || "$public_cert" != "$benchmark_legacy_cert" || "$public_cert" != "$benchmark_texture_cert" ]]; then
             echo "::error::Public and QA signing certificates differ or are missing."
             exit 1
           fi
@@ -503,7 +520,8 @@ jobs:
                  "$app_frame_version" != "$GITHUB_RUN_NUMBER" ||
                  "$paint_cost_version" != "$GITHUB_RUN_NUMBER" ||
                  "$benchmark_version" != "$GITHUB_RUN_NUMBER" ||
-                 "$benchmark_legacy_version" != "$GITHUB_RUN_NUMBER" ]]; then
+                 "$benchmark_legacy_version" != "$GITHUB_RUN_NUMBER" ||
+                 "$benchmark_texture_version" != "$GITHUB_RUN_NUMBER" ]]; then
             echo "::error::APK build numbers differ or are not the CI run number."
             exit 1
           fi
@@ -516,17 +534,23 @@ jobs:
           python3 tools/qa_render_backend_manifest.py verify default "$RUNNER_TEMP/benchmark-public-manifest.txt"
           for apk in artifacts/*.apk; do
             native_expected=absent
-            if [[ "$apk" == "$benchmark" || "$apk" == "$benchmark_legacy" ]]; then
+            if [[ "$apk" == "$benchmark" || "$apk" == "$benchmark_legacy" || "$apk" == "$benchmark_texture" ]]; then
               native_expected=private
             fi
             "$aapt" dump xmltree "$apk" AndroidManifest.xml > "$RUNNER_TEMP/native-probe-manifest.txt"
             python3 tools/qa_native_probe_manifest.py verify "$native_expected" "$RUNNER_TEMP/native-probe-manifest.txt"
+            surface_expected=default
+            if [[ "$apk" == "$benchmark_texture" ]]; then
+              surface_expected=textureView
+              python3 tools/qa_render_backend_manifest.py verify default "$RUNNER_TEMP/native-probe-manifest.txt"
+            fi
+            python3 tools/qa_render_surface_manifest.py verify "$surface_expected" "$RUNNER_TEMP/native-probe-manifest.txt"
           done
           {
             echo "### Stable APK signing verified"
             echo "- Public and internal QA share SHA-256 certificate: \`$qa_cert\`"
-            echo "- All 17 APKs share the signing identity and Android versionCode: $qa_version"
-            echo "- Both controlled benchmark APKs: NOT FOR RELEASE"
+            echo "- All 18 APKs share the signing identity and Android versionCode: $qa_version"
+            echo "- All three controlled benchmark APKs: NOT FOR RELEASE"
             echo "- Compiled manifest renderer configuration verified (runtime renderer not attested)"
             echo "- Commit: $GITHUB_SHA"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -665,6 +689,14 @@ jobs:
         with:
           name: balloon-burst-internal-qa-benchmark-legacy-apk
           path: artifacts/balloon-burst-internal-qa-benchmark-legacy.apk
+          if-no-files-found: error
+
+      - name: Upload TJ-45O-B TextureView benchmark QA APK (NOT FOR RELEASE)
+        if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/upload-artifact@v4
+        with:
+          name: balloon-burst-internal-qa-benchmark-texture-apk
+          path: artifacts/balloon-burst-internal-qa-benchmark-texture.apk
           if-no-files-found: error
 
       - name: Remove temporary signing keystore

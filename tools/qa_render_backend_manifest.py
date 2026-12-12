@@ -28,7 +28,7 @@ def opt_out(path):
     path.write_text(text, encoding="utf-8")
 
 
-def compiled_value(text):
+def compiled_value(text, key=KEY):
     # aapt dump xmltree lists each element and its typed attributes.
     # Require the exact application-level meta-data name and boolean value.
     stack = []
@@ -52,18 +52,18 @@ def compiled_value(text):
     found = []
     for block in blocks:
         name = re.compile(r'^A: android:name\(0x[0-9a-fA-F]+\)="'
-                          + re.escape(KEY) + r'"(?:\s|$)')
+                          + re.escape(key) + r'"(?:\s|$)')
         if not any(name.match(line) for line in block):
             continue
         values = [re.fullmatch(
             r"A: android:value\(0x[0-9a-fA-F]+\)=\(type 0x12\)0x([0-9a-fA-F]+)(?:\s.*)?",
             line) for line in block if line.startswith("A: android:value(")]
         if len(values) != 1 or values[0] is None:
-            raise ValueError("Expected a typed boolean EnableImpeller value")
+            raise ValueError("Expected a typed boolean manifest value")
         found.append(int(values[0].group(1), 16) != 0)
     if len(found) > 1:
         raise ValueError("Duplicate application renderer settings")
-    if KEY in text and not found:
+    if key in text and not found:
         raise ValueError("Renderer setting exists but is not recognized")
     if not re.search(r"(?m)^\s*E: manifest\b", text) or not re.search(
         r"(?m)^\s*E: application\b", text
