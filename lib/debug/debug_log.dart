@@ -12,6 +12,10 @@ enum DebugEventType {
 
 class DebugLog {
   DebugLog._();
+
+  /// Fresh bounded log with independent freeze state and event filters.
+  /// Existing normal gameplay continues to use [instance].
+  factory DebugLog.isolated() => DebugLog._();
   static final DebugLog instance = DebugLog._();
 
   static const int maxLogs = 2500;

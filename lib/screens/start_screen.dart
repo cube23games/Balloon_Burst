@@ -1,10 +1,45 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'package:balloon_burst/audio/audio_warmup.dart';
+import 'package:balloon_burst/debug/qa_benchmark_flags.dart';
+import 'package:balloon_burst/debug/qa_benchmark_clock.dart';
+import 'package:balloon_burst/debug/qa_benchmark_frame_ownership.dart';
+import 'package:balloon_burst/debug/auto_tap/auto_tap_controller.dart';
+import 'package:balloon_burst/screens/qa_benchmark_screen.dart';
+import 'package:balloon_burst/screens/qa_graphics_probe_screen.dart';
 import 'package:balloon_burst/audio/audio_player.dart';
 import 'package:balloon_burst/tj_engine/engine/tj_engine.dart';
 import 'package:balloon_burst/screens/leaderboard_screen.dart';
+
+enum _BenchmarkWorkload {
+  passive(null, 'PASSIVE — No input'),
+  clean(AutoTapMode.clean, 'CLEAN — Precise taps'),
+  human(AutoTapMode.human, 'HUMAN — Seeded variation'),
+  fail(AutoTapMode.fail, 'FAIL — Seeded imperfect input');
+
+  const _BenchmarkWorkload(this.mode, this.label);
+  final AutoTapMode? mode;
+  final String label;
+}
+
+enum _BenchmarkDuration {
+  openEnded(null, 'Manual stop'),
+  tenSeconds(10, '10 logical seconds'),
+  twentySeconds(20, '20 logical seconds'),
+  thirtySeconds(30, '30 logical seconds'),
+  sixtySeconds(60, '60 logical seconds');
+
+  const _BenchmarkDuration(this.seconds, this.label);
+  final int? seconds;
+  final String label;
+
+  int? get targetSteps {
+    final value = seconds;
+    return value == null ? null : value * QaBenchmarkClock.stepsPerSecond;
+  }
+}
 
 class StartScreen extends StatefulWidget {
   final VoidCallback onStart;
@@ -25,13 +60,15 @@ class StartScreen extends StatefulWidget {
 class _StartScreenState extends State<StartScreen> {
   Timer? _tick;
   bool _showPurchaseFlash = false;
+  bool _navigationBusy = false;
+  bool _graphicsProbeOpen = false;
 
   @override
   void initState() {
     super.initState();
 
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted) return;
+      if (!mounted || _graphicsProbeOpen) return;
       setState(() {});
     });
   }
@@ -42,15 +79,215 @@ class _StartScreenState extends State<StartScreen> {
     super.dispose();
   }
 
-  Future<void> _handleStart() async {
-    await AudioWarmup.warmUp();
-    widget.onStart();
+  bool _beginNavigation() {
+    if (!mounted || _navigationBusy ||
+        ModalRoute.of(context)?.isCurrent != true) return false;
+    setState(() => _navigationBusy = true);
+    return true;
   }
 
-  Future<void> _handleSkyward() async {
-    await AudioWarmup.warmUp();
+  void _endNavigation() {
     if (!mounted) return;
-    widget.onSkyward();
+    setState(() => _navigationBusy = false);
+  }
+
+  Future<void> _handleStart() => _startOrdinaryGame(widget.onStart);
+
+  Future<void> _handleSkyward() => _startOrdinaryGame(widget.onSkyward);
+
+  Future<void> _startOrdinaryGame(VoidCallback start) async {
+    if (!_beginNavigation()) return;
+    try {
+      await AudioWarmup.warmUp();
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      start();
+    } finally {
+      _endNavigation();
+    }
+  }
+
+  Future<void> _handleBenchmark() async {
+    if (!QaBenchmarkFlags.enabled || !_beginNavigation()) return;
+    try {
+      final navigator = Navigator.of(context);
+      // Selection belongs to this dialog only. Canceling or reopening
+      // never carries an earlier duration into a new benchmark.
+      var duration = _BenchmarkDuration.openEnded;
+      var artwork = QaBenchmarkBalloonArtwork.control;
+      var scene = QaBenchmarkSceneIsolation.control;
+      var scoreRenderer = QaBenchmarkScoreRenderer.original;
+      final picker = DialogRoute<({
+        _BenchmarkWorkload workload,
+        _BenchmarkDuration duration,
+        QaBenchmarkBalloonArtwork artwork,
+        QaBenchmarkSceneIsolation scene,
+        QaBenchmarkScoreRenderer scoreRenderer,
+      })>(
+        context: context,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (context, setDialogState) => SimpleDialog(
+            title: const Text('QA benchmark workload'),
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Balloon artwork (QA only)'),
+                    DropdownButton<QaBenchmarkBalloonArtwork>(
+                      key: const ValueKey('qa-benchmark-artwork'),
+                      isExpanded: true,
+                      value: artwork,
+                      items: [
+                        for (final option in QaBenchmarkBalloonArtwork.values)
+                          DropdownMenuItem(
+                            value: option,
+                            child: Text(option.label),
+                          ),
+                      ],
+                      onChanged: (value) {
+                        if (value == null ||
+                            ModalRoute.of(dialogContext)?.isCurrent != true) {
+                          return;
+                        }
+                        setDialogState(() => artwork = value);
+                      },
+                    ),
+                    const Text('Scene isolation (QA only)'),
+                    DropdownButton<QaBenchmarkSceneIsolation>(
+                      key: const ValueKey('qa-benchmark-scene'),
+                      isExpanded: true,
+                      value: scene,
+                      items: [
+                        for (final option in QaBenchmarkSceneIsolation.values)
+                          DropdownMenuItem(
+                            value: option,
+                            child: Text(option.label),
+                          ),
+                      ],
+                      onChanged: (value) {
+                        if (value == null ||
+                            ModalRoute.of(dialogContext)?.isCurrent != true) {
+                          return;
+                        }
+                        setDialogState(() => scene = value);
+                      },
+                    ),
+                    const Text('Score renderer (QA only)'),
+                    DropdownButton<QaBenchmarkScoreRenderer>(
+                      key: const ValueKey('qa-benchmark-score-renderer'),
+                      isExpanded: true,
+                      value: scoreRenderer,
+                      items: [
+                        for (final option in QaBenchmarkScoreRenderer.values)
+                          DropdownMenuItem(
+                            value: option,
+                            child: Text(option.label),
+                          ),
+                      ],
+                      onChanged: (value) {
+                        if (value == null ||
+                            ModalRoute.of(dialogContext)?.isCurrent != true) {
+                          return;
+                        }
+                        setDialogState(() => scoreRenderer = value);
+                      },
+                    ),
+                    const Text('Logical duration'),
+                    DropdownButton<_BenchmarkDuration>(
+                      key: const ValueKey('qa-benchmark-duration'),
+                      isExpanded: true,
+                      value: duration,
+                      items: [
+                        for (final option in _BenchmarkDuration.values)
+                          DropdownMenuItem(
+                            value: option,
+                            child: Text(option.label),
+                          ),
+                      ],
+                      onChanged: (value) {
+                        if (value == null ||
+                            ModalRoute.of(dialogContext)?.isCurrent != true) {
+                          return;
+                        }
+                        setDialogState(() => duration = value);
+                      },
+                    ),
+                    const Text(
+                      'Bounded runs report automatically at the target '
+                      'or earlier game termination.',
+                    ),
+                  ],
+                ),
+              ),
+              for (final workload in _BenchmarkWorkload.values)
+                SimpleDialogOption(
+                  key: ValueKey('qa-benchmark-mode-${workload.name}'),
+                  onPressed: workload.mode == null ||
+                          kDebugMode || kEnableQaAutoTap
+                      ? () {
+                          if (ModalRoute.of(dialogContext)?.isCurrent != true) {
+                            return;
+                          }
+                          Navigator.of(dialogContext).pop((
+                            workload: workload,
+                            duration: duration,
+                            artwork: artwork,
+                            scene: scene,
+                            scoreRenderer: scoreRenderer,
+                          ));
+                        }
+                      : null,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Text(workload.label),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+      final selection = await navigator.push(picker);
+      await picker.completed;
+      if (selection == null || !mounted ||
+          ModalRoute.of(context)?.isCurrent != true) return;
+      final workload = selection.workload;
+      if (workload.mode != null && !kDebugMode && !kEnableQaAutoTap) return;
+
+      // Do not warm up shared player audio for an isolated QA run.
+      final route = MaterialPageRoute<void>(
+        builder: (_) => QaBenchmarkScreen(
+          autoTapMode: workload.mode,
+          targetSteps: selection.duration.targetSteps,
+          balloonArtwork: selection.artwork,
+          sceneIsolation: selection.scene,
+          scoreRenderer: selection.scoreRenderer,
+          enableTimingDrain: true,
+          frameIdentity: QaBenchmarkFrameIdentity.engineFrameNumber,
+        ),
+      );
+      await navigator.push(route);
+      // The pop result arrives before the outgoing animation completes.
+      // Keep the menu locked until the route has released its gameplay hooks.
+      await route.completed;
+    } finally {
+      _endNavigation();
+    }
+  }
+
+  Future<void> _handleGraphicsProbe() async {
+    if (!QaBenchmarkFlags.enabled || !_beginNavigation()) return;
+    _graphicsProbeOpen = true;
+    try {
+      final route = MaterialPageRoute<void>(
+        builder: (_) => const QaGraphicsProbeScreen(),
+      );
+      await Navigator.of(context).push(route);
+      await route.completed;
+    } finally {
+      _graphicsProbeOpen = false;
+      _endNavigation();
+    }
   }
 
   Future<void> _claimReward() async {
@@ -403,7 +640,7 @@ class _StartScreenState extends State<StartScreen> {
                         const SizedBox(height: 28),
                         ElevatedButton(
                           style: _pillStyle(enabled: true, primary: true),
-                          onPressed: _handleSkyward,
+                          onPressed: _navigationBusy ? null : _handleSkyward,
                           child: const Text(
                             'SKYWARD JOURNEY',
                             style: TextStyle(fontWeight: FontWeight.w900, fontSize: 18),
@@ -412,7 +649,7 @@ class _StartScreenState extends State<StartScreen> {
                         const SizedBox(height: 14),
                         ElevatedButton(
                           style: _pillStyle(enabled: true),
-                          onPressed: _handleStart,
+                          onPressed: _navigationBusy ? null : _handleStart,
                           child: const Text(
                             'ENDLESS ARCADE',
                             style: TextStyle(
@@ -422,9 +659,39 @@ class _StartScreenState extends State<StartScreen> {
                             ),
                           ),
                         ),
+                        if (QaBenchmarkFlags.enabled) ...[
+                          const SizedBox(height: 14),
+                          ElevatedButton(
+                            key: const ValueKey('qa-benchmark-entry'),
+                            style: _pillStyle(enabled: !_navigationBusy),
+                            onPressed: _navigationBusy ? null : _handleBenchmark,
+                            child: const Text(
+                              'QA BENCHMARK — ENDLESS ARCADE',
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          const Text(
+                            'Isolated QA run — no player rewards or progress',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: Colors.white70, fontSize: 12),
+                          ),
+                          const SizedBox(height: 8),
+                          ElevatedButton(
+                            key: const ValueKey('qa-graphics-probe-entry'),
+                            style: _pillStyle(enabled: !_navigationBusy),
+                            onPressed: _navigationBusy ? null : _handleGraphicsProbe,
+                            child: const Text(
+                              'QA GRAPHICS PROBE',
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 14),
                         TextButton(
-                          onPressed: () {
+                          onPressed: _navigationBusy ? null : () {
+                            if (_navigationBusy ||
+                                ModalRoute.of(context)?.isCurrent != true) return;
                             Navigator.push(
                               context,
                               MaterialPageRoute(

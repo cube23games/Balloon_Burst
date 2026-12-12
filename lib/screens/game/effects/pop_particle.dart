@@ -46,8 +46,10 @@ class PopParticle {
     Colors.redAccent,
   ];
 
-  static List<PopParticle> burst(double x, double y) {
-    final rand = Random();
+  /// An optional caller-owned random stream makes QA effects repeatable.
+  /// Ordinary gameplay keeps a fresh random generator for every burst.
+  static List<PopParticle> burst(double x, double y, {Random? random}) {
+    final rand = random ?? Random();
 
     int count = 8;
 

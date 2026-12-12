@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math';
+import 'dart:ui' show FramePhase, FrameTiming;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -8,6 +9,19 @@ import 'package:flutter/services.dart';
 import 'package:balloon_burst/audio/audio_player.dart';
 import 'package:balloon_burst/debug/auto_tap/auto_tap_controller.dart';
 import 'package:balloon_burst/debug/debug_log.dart';
+import 'package:balloon_burst/debug/qa_benchmark_flags.dart';
+import 'package:balloon_burst/debug/qa_benchmark_clock.dart';
+import 'package:balloon_burst/debug/qa_benchmark_session.dart';
+import 'package:balloon_burst/debug/frame_gap_stats.dart';
+import 'package:balloon_burst/debug/flutter_frame_timing_stats.dart';
+import 'package:balloon_burst/debug/game_update_timing_stats.dart';
+import 'package:balloon_burst/debug/frame_phase_slow_stats.dart';
+import 'package:balloon_burst/debug/qa_ui_build_stats.dart';
+import 'package:balloon_burst/debug/qa_paint_cost_stats.dart';
+import 'package:balloon_burst/debug/qa_frame_scheduler_stats.dart';
+import 'package:balloon_burst/debug/qa_frame_request_binding.dart';
+import 'package:balloon_burst/debug/qa_frame_request_stats.dart';
+import 'package:balloon_burst/debug/qa_android_window_frames.dart';
 import 'package:balloon_burst/engine/momentum/momentum_controller.dart';
 import 'package:balloon_burst/engine/speed/speed_curve.dart';
 import 'package:balloon_burst/engine/tier/tier_controller.dart';
@@ -39,6 +53,8 @@ class GameScreen extends StatefulWidget {
   final GameState gameState;
   final BalloonSpawner spawner;
   final TJEngine engine;
+  final QaBenchmarkSession? benchmarkSession;
+  final VoidCallback? onBenchmarkCompleted;
   final VoidCallback onRequestDebug;
   final VoidCallback onMainMenu;
   final SkywardLevelRun? skywardRun;
@@ -51,6 +67,8 @@ class GameScreen extends StatefulWidget {
     required this.gameState,
     required this.spawner,
     required this.engine,
+    this.benchmarkSession,
+    this.onBenchmarkCompleted,
     required this.onRequestDebug,
     required this.onMainMenu,
     this.skywardRun,
@@ -104,6 +122,24 @@ class _GameScreenState extends State<GameScreen>
   double _popShake = 0.0;
 
   Duration _lastTime = Duration.zero;
+  Duration? _benchmarkLastTick;
+  int? _benchmarkActiveStep;
+  static final DateTime _benchmarkTapEpoch = DateTime.utc(2000);
+
+  // During a callback use its logical end-of-step time. Outside a callback
+  // use only successfully completed steps; lifecycle gaps never add time.
+  int _benchmarkLogicalNowMicros() {
+    final clock = widget.benchmarkSession!.clock;
+    final step = _benchmarkActiveStep ?? clock.completedSteps;
+    return step * Duration.microsecondsPerSecond ~/
+        QaBenchmarkClock.stepsPerSecond;
+  }
+
+  DateTime _benchmarkTapNow() => _benchmarkTapEpoch.add(Duration(
+        microseconds: _benchmarkLogicalNowMicros(),
+      ));
+  bool _benchmarkTickerEnabled = true;
+  bool _benchmarkCompletionScheduled = false;
   Size _lastSize = Size.zero;
 
   bool _showHud = false;
@@ -122,6 +158,21 @@ class _GameScreenState extends State<GameScreen>
   int _lagForgivenessTicks = 0;
   double _perfTraceClock = 0.0;
   int _perfHitchCount = 0;
+  final FrameGapStats? _qaFrameGaps =
+      (kDebugMode || kEnableQaAutoTap) ? FrameGapStats() : null;
+  final FlutterFrameTimingStats? _qaFlutterTimings =
+      (kDebugMode || kEnableQaAutoTap) ? FlutterFrameTimingStats() : null;
+  final GameUpdateTimingStats? _qaGameUpdateTimings =
+      FramePacingDiagnosticFlags.enabled ? GameUpdateTimingStats() : null;
+  final Stopwatch? _qaUpdateClock =
+      FramePacingDiagnosticFlags.enabled ? (Stopwatch()..start()) : null;
+  // Special QA only. No phase sampling in public, normal QA or TJ-45D control.
+  static const bool _enablePhaseStudy = FramePacingDiagnosticFlags.enabled &&
+      bool.fromEnvironment('TJ45E_FRAME_PHASES', defaultValue: false);
+  final FramePhaseSlowStats? _qaPhaseStats =
+      _enablePhaseStudy ? FramePhaseSlowStats() : null;
+  final QaFrameSchedulerStats? _qaSchedulerStats =
+      QaFrameSchedulerFlags.enabled ? QaFrameSchedulerStats() : null;
 
   bool _leaderboardSubmitted = false;
   DateTime? _rewardCreditedEndTime;
@@ -133,6 +184,17 @@ class _GameScreenState extends State<GameScreen>
   DateTime? _resumeGraceUntil;
 
   late final AutoTapController _autoTapController;
+
+  // Independent visual random stream per mounted benchmark. Never share
+  // spawn or input randomness, and preserve ordinary per-burst randomness.
+  static const int _benchmarkParticleSeed = 45003;
+  static const int _benchmarkLightningSeed = 45004;
+  late final Random? _benchmarkParticleRandom;
+
+  List<PopParticle> _burstParticles(double x, double y) =>
+      PopParticle.burst(x, y, random: _benchmarkParticleRandom);
+  static const int _benchmarkInputWarmupSteps =
+      2 * QaBenchmarkClock.stepsPerSecond;
 
   static const double baseRiseSpeed = 120.0;
   static const double balloonRadius = 16.0;
@@ -146,7 +208,7 @@ class _GameScreenState extends State<GameScreen>
   static const bool _tapTraceLoggingEnabled = false;
   static const bool _skipPopAudioDuringLagForgiveness = false;
   static const double _perfTraceInterval = 0.50;
-  static const double _perfHitchDt = 1.0 / 28.0;
+  static const double _perfHitchDt = FrameGapStats.hitchThresholdSeconds;
   static const Duration _mercyWindow = Duration(milliseconds: 120);
   static const Duration _resumeGraceDuration = Duration(milliseconds: 2500);
 
@@ -167,6 +229,44 @@ class _GameScreenState extends State<GameScreen>
 
   double get _effectiveHitForgiveness =>
       _lagForgivenessTicks > 0 ? _lagHitForgiveness : hitForgiveness;
+
+  /// Flutter engine frame timings arrive asynchronously in small batches.
+  /// These counters are independent of game ticker callback-gap counters.
+  void _onFlutterTimings(List<FrameTiming> timings) {
+    final stats = _qaFlutterTimings;
+    final benchmark = widget.benchmarkSession;
+    // Ownership-gated aggregation is independent of legacy statistics.
+    // Receipt can be delayed across pause or logical completion.
+    if (stats != null && benchmark != null && mounted &&
+        !benchmark.isDisposed) {
+      final ownership = benchmark.frameOwnership;
+      if (benchmark.clock.isStopped) ownership.seal();
+      for (final timing in timings) {
+        benchmark.acceptFrameTiming(timing);
+      }
+    }
+    // Do not accept timing batches delivered after bounded completion.
+    // Late delivery can include pre-end frames; this is a receipt cutoff,
+    // not a claim that all submitted raster frames have completed.
+    if (stats == null || _benchmarkCompletionScheduled ||
+        benchmark?.clock.isStopped == true ||
+        _isRunEnded || _isLifecyclePaused ||
+        _resumeGraceUntil != null) return;
+
+    for (final timing in timings) {
+      stats.record(
+        buildDuration: timing.buildDuration,
+        rasterDuration: timing.rasterDuration,
+        vsyncOverhead: FramePacingDiagnosticFlags.enabled
+            ? timing.vsyncOverhead
+            : null,
+        totalSpan: FramePacingDiagnosticFlags.enabled
+            ? timing.totalSpan
+            : null,
+      );
+      _qaPhaseStats?.record(timing);
+    }
+  }
 
   void _logPerfTrace({
     required String label,
@@ -257,7 +357,9 @@ class _GameScreenState extends State<GameScreen>
         'systemAvail=${value('systemAvailMb')}MB '
         'systemTotal=${value('systemTotalMb')}MB '
         'threshold=${value('systemThresholdMb')}MB '
-        'lowMemory=${value('lowMemory')}',
+        'lowMemory=${value('lowMemory')} '
+        'surfacePolicy=${value('surfacePolicy')} '
+        'observedRenderSurface=${value('observedRenderSurface')}',
         type: DebugEventType.system,
       );
     } catch (_) {
@@ -270,9 +372,54 @@ class _GameScreenState extends State<GameScreen>
     }
   }
 
+  void _validateBenchmarkBinding() {
+    final session = widget.benchmarkSession;
+    if (session == null) {
+      if (widget.spawner.benchmarkSeed != null) {
+        throw StateError('Seeded gameplay requires its benchmark session');
+      }
+      return;
+    }
+    if (!QaBenchmarkFlags.enabled || session.isDisposed ||
+        widget.skywardRun != null ||
+        !identical(session.engine, widget.engine) ||
+        !identical(session.gameState, widget.gameState) ||
+        !identical(session.spawner, widget.spawner)) {
+      throw StateError('Invalid benchmark gameplay binding');
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (widget.benchmarkSession == null) return;
+
+    // A muted Flutter ticker can keep accumulating elapsed time even though
+    // its callbacks are suppressed. Both mute and unmute begin a new timing
+    // epoch; the next active callback establishes a baseline, not a delta.
+    final enabled = TickerMode.of(context);
+    if (_benchmarkTickerEnabled != enabled) {
+      _benchmarkTickerEnabled = enabled;
+      _benchmarkLastTick = null;
+      _lastTime = Duration.zero;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant GameScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.benchmarkSession, widget.benchmarkSession)) {
+      throw StateError('Benchmark session changes require a new GameScreen');
+    }
+    if (widget.benchmarkSession != null || widget.spawner.benchmarkSeed != null) {
+      _validateBenchmarkBinding();
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    _validateBenchmarkBinding();
     _skywardRun = widget.skywardRun;
     _leadController = LeadBalloonController();
     _windController = MicroburstController();
@@ -282,7 +429,37 @@ class _GameScreenState extends State<GameScreen>
     _nativeLifecycleChannel.setMethodCallHandler(_handleNativeLifecycleCall);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
 
+    if (QaPaintCostStats.enabled) {
+      widget.gameState.qaPaintCostStats = QaPaintCostStats();
+    }
+    widget.gameState.qaFrameGapStats = _qaFrameGaps;
+    widget.gameState.qaFlutterFrameTimingStats = _qaFlutterTimings;
+    widget.gameState.qaGameUpdateTimingStats = _qaGameUpdateTimings;
+    widget.gameState.qaFramePhaseSlowStats = _qaPhaseStats;
+    widget.gameState.qaFrameSchedulerStats = _qaSchedulerStats;
     widget.gameState.resetRunEvidence();
+    final frameRequestProbe = QaFrameRequestBinding.active;
+    if (frameRequestProbe != null) {
+      frameRequestProbe.stats.reset();
+      if (QaNativeHandoffFlags.enabled) {
+        frameRequestProbe.handoff.reset();
+        // One bounded startup calibration burst, no frame listeners.
+        unawaited(frameRequestProbe.handoff.samplePhase('runStart'));
+      } else {
+        // Retain TJ-45K behavior unchanged in its control APK.
+        unawaited(_sampleNativeFrameClock(frameRequestProbe.stats));
+      }
+    }
+    // One reset per run; no recurring platform calls or frame requests.
+    if (QaAppFrameTraceFlags.enabled) {
+      unawaited(_nativeLifecycleChannel
+          .invokeMethod<void>('resetQaSlowFrameMarkers')
+          .catchError((Object _) {}));
+    }
+    unawaited(QaAndroidWindowFrames.start());
+    if (_qaFlutterTimings != null) {
+      WidgetsBinding.instance.addTimingsCallback(_onFlutterTimings);
+    }
 
     widget.gameState.log(
       'SYSTEM: GAME WIRED',
@@ -291,7 +468,11 @@ class _GameScreenState extends State<GameScreen>
 
     unawaited(_logDeviceDiagnostics());
 
-    AudioPlayerService.warmUpPop();
+    // Benchmark mounting must not initialize the player's global audio pool.
+    // A controlled benchmark audio policy is a separate, pending milestone.
+    if (widget.benchmarkSession == null) {
+      AudioPlayerService.warmUpPop();
+    }
 
     widget.engine.difficulty.reset();
     widget.engine.runLifecycle.startRun(
@@ -305,10 +486,38 @@ class _GameScreenState extends State<GameScreen>
       tier: TierController(),
       speed: SpeedCurve(),
       gameState: widget.gameState,
+      tapNow: widget.benchmarkSession == null ? null : _benchmarkTapNow,
     );
 
-    _surge = WorldSurgePulse(vsync: this);
-    _autoTapController = AutoTapController();
+    if (widget.benchmarkSession == null) {
+      _surge = WorldSurgePulse(vsync: this);
+    } else {
+      // Lightning has an independent stream, consumed only on surge events.
+      // Never let a controlled workload activate shared audio or haptics.
+      final lightningRandom = Random(_benchmarkLightningSeed);
+      _surge = WorldSurgePulse(
+        vsync: this,
+        audioEnabled: false,
+        hapticsEnabled: false,
+        hapticsAllowed: false,
+        nextLightningSeed: () => lightningRandom.nextInt(1 << 31),
+        logicalNowMicros: _benchmarkLogicalNowMicros,
+      );
+    }
+    _benchmarkParticleRandom = widget.benchmarkSession == null
+        ? null
+        : Random(_benchmarkParticleSeed);
+    final benchmarkMode = widget.benchmarkSession?.autoTapMode;
+    _autoTapController = benchmarkMode == null
+        ? AutoTapController()
+        : AutoTapController(
+            enabled: true,
+            mode: benchmarkMode,
+            benchmarkSeed: QaBenchmarkSession.autoTapSeed,
+          );
+    // Active workloads use logical warm-up instead of an animation callback.
+    // Passive benchmarks and ordinary gameplay retain the original intro.
+    if (benchmarkMode != null) _showIntro = false;
 
     _lastWalletBalance = widget.engine.wallet.balance;
     _walletPulse = AnimationController(
@@ -333,6 +542,51 @@ class _GameScreenState extends State<GameScreen>
     _ticker = createTicker(_onTick)..start();
   }
 
+  Future<void> _submitQaSlowFrameMarker(
+      QaFrameRequestStats stats, QaFrameRequestObservation observation,
+      int generation) async {
+    try {
+      final reply = await _nativeLifecycleChannel
+          .invokeMapMethod<String, dynamic>('traceQaSlowFrame', <String, int>{
+        'frameId': observation.frameId,
+        'requestToBeginUs': observation.requestToBeginUs!,
+      });
+      final status = reply?['status'];
+      final bootNs = reply?['nativeReceiptBootNs'];
+      final echoedId = reply?['frameId'];
+      stats.completeQaSlowFrameMarker(observation.frameId, generation,
+          echoedId == observation.frameId && status is String
+              ? status : 'failed',
+          nativeBootNs: bootNs is int ? bootNs : -1);
+    } catch (_) {
+      stats.completeQaSlowFrameMarker(
+          observation.frameId, generation, 'failed');
+    }
+  }
+
+  Future<void> _sampleNativeFrameClock(QaFrameRequestStats stats) async {
+    final before = stats.clockUs;
+    try {
+      final anchor = await _nativeLifecycleChannel.invokeMapMethod<String, dynamic>(
+        'getQaFrameClockAnchor',
+      );
+      final after = stats.clockUs;
+      if (!mounted || anchor == null) return;
+      final monotonic = anchor['monotonicNs'];
+      final boottime = anchor['boottimeNs'];
+      if (monotonic is int && boottime is int) {
+        stats.recordClockAnchor(
+          dartBeforeUs: before,
+          dartAfterUs: after,
+          nativeMonotonicNs: monotonic,
+          nativeBoottimeNs: boottime,
+        );
+      }
+    } catch (_) {
+      // The report exposes a missing anchor, without impacting gameplay.
+    }
+  }
+
   void _triggerShieldBreakFeedback() {
     _showShieldFlash = true;
 
@@ -347,7 +601,9 @@ class _GameScreenState extends State<GameScreen>
       },
     );
 
-    AudioPlayerService.playShieldBreak();
+    if (widget.benchmarkSession == null) {
+      AudioPlayerService.playShieldBreak();
+    }
     if (mounted) setState(() {});
   }
 
@@ -431,7 +687,9 @@ class _GameScreenState extends State<GameScreen>
   }
 
   void _pauseForNativeLifecycle(String reason) {
-    if (_isRunEnded) return;
+    if (_isRunEnded || widget.benchmarkSession?.clock.isStopped == true) {
+      return;
+    }
 
     if (_isLifecyclePaused) {
       if (!_showLifecyclePauseOverlay) {
@@ -442,10 +700,16 @@ class _GameScreenState extends State<GameScreen>
       return;
     }
 
+    _qaSchedulerStats?.markLifecycle('nativePause');
+    QaFrameRequestBinding.active?.stats.markLifecycle();
+    if (QaClockEpochFlags.enabled) {
+      QaFrameRequestBinding.active?.handoff.markLifecycle('nativePause');
+    }
     _isLifecyclePaused = true;
     _showLifecyclePauseOverlay = true;
     _resumeGraceUntil = null;
     _lastTime = Duration.zero;
+    _benchmarkLastTick = null;
 
     if (_ticker.isActive) {
       _ticker.stop();
@@ -463,7 +727,9 @@ class _GameScreenState extends State<GameScreen>
     AppLifecycleState state, {
     required bool showOverlayImmediately,
   }) {
-    if (_isRunEnded) return;
+    if (_isRunEnded || widget.benchmarkSession?.clock.isStopped == true) {
+      return;
+    }
 
     if (_isLifecyclePaused) {
       if (showOverlayImmediately && !_showLifecyclePauseOverlay) {
@@ -474,10 +740,16 @@ class _GameScreenState extends State<GameScreen>
       return;
     }
 
+    _qaSchedulerStats?.markLifecycle('flutterPause');
+    QaFrameRequestBinding.active?.stats.markLifecycle();
+    if (QaClockEpochFlags.enabled) {
+      QaFrameRequestBinding.active?.handoff.markLifecycle('flutterPause');
+    }
     _isLifecyclePaused = true;
     _showLifecyclePauseOverlay = showOverlayImmediately;
     _resumeGraceUntil = null;
     _lastTime = Duration.zero;
+    _benchmarkLastTick = null;
 
     if (_ticker.isActive) {
       _ticker.stop();
@@ -494,17 +766,25 @@ class _GameScreenState extends State<GameScreen>
   }
 
   void _resumeFromLifecyclePause() {
-    if (!_isLifecyclePaused || _isRunEnded) {
+    if (_benchmarkCompletionScheduled ||
+        widget.benchmarkSession?.clock.isStopped == true ||
+        !_isLifecyclePaused || _isRunEnded) {
       return;
     }
 
     final shouldUseGrace = _showLifecyclePauseOverlay;
+    _qaSchedulerStats?.markLifecycle('resumeGraceOrSilent');
+    QaFrameRequestBinding.active?.stats.markLifecycle();
+    if (QaClockEpochFlags.enabled) {
+      QaFrameRequestBinding.active?.handoff.markLifecycle('resumeGraceOrSilent');
+    }
 
     _isLifecyclePaused = false;
     _showLifecyclePauseOverlay = false;
     _resumeGraceUntil =
         shouldUseGrace ? DateTime.now().add(_resumeGraceDuration) : null;
     _lastTime = Duration.zero;
+    _benchmarkLastTick = null;
 
     widget.gameState.log(
       shouldUseGrace
@@ -521,12 +801,21 @@ class _GameScreenState extends State<GameScreen>
   }
 
   void _resumeFromNativeLifecycleSilently() {
-    if (_isRunEnded) return;
+    if (_benchmarkCompletionScheduled ||
+        widget.benchmarkSession?.clock.isStopped == true || _isRunEnded) {
+      return;
+    }
 
+    _qaSchedulerStats?.markLifecycle('nativeSilentResume');
+    QaFrameRequestBinding.active?.stats.markLifecycle();
+    if (QaClockEpochFlags.enabled) {
+      QaFrameRequestBinding.active?.handoff.markLifecycle('nativeSilentResume');
+    }
     _isLifecyclePaused = false;
     _showLifecyclePauseOverlay = false;
     _resumeGraceUntil = null;
     _lastTime = Duration.zero;
+    _benchmarkLastTick = null;
 
     widget.gameState.log(
       'SYSTEM: native lifecycle silent resume',
@@ -558,8 +847,31 @@ class _GameScreenState extends State<GameScreen>
   }
 
   void _onTick(Duration elapsed) {
+    final benchmark = widget.benchmarkSession;
+    if (_benchmarkCompletionScheduled) return;
+    if (benchmark != null && benchmark.isDisposed) {
+      benchmark.clock.stop();
+      return;
+    }
+    // An operator may stop an open-ended benchmark while gameplay
+    // remains mounted to receive outstanding raster timings. Do not
+    // accumulate ticker-gap or update diagnostics during that interval.
+    // Keep the ownership receipt path alive until the report cutoff.
+    if (benchmark != null && benchmark.clock.isStopped) {
+      benchmark.frameOwnership.seal();
+      if (_finishBoundedBenchmark()) return;
+      _ticker.stop();
+      return;
+    }
+    if (benchmark != null && !_benchmarkTickerEnabled) {
+      _benchmarkLastTick = null;
+      return;
+    }
     if (_isRunEnded) {
+      benchmark?.clock.stop();
+      benchmark?.frameOwnership.seal();
       _syncQaRunEvidence();
+      if (_finishBoundedBenchmark()) return;
       _lastTime = elapsed;
       _maybeSubmitLeaderboard();
       if (mounted) setState(() {});
@@ -567,11 +879,13 @@ class _GameScreenState extends State<GameScreen>
     }
 
     if (_isLifecyclePaused) {
+      _benchmarkLastTick = null;
       _lastTime = elapsed;
       return;
     }
 
     if (_resumeGraceUntil != null) {
+      _benchmarkLastTick = null;
       if (_isInResumeGrace) {
         _lastTime = elapsed;
         if (mounted) setState(() {});
@@ -584,9 +898,74 @@ class _GameScreenState extends State<GameScreen>
       return;
     }
 
+    // One registration per active benchmark ticker callback, including
+    // baseline/zero-step callbacks and the final gameplay frame. This is
+    // an observation, not proof of engine submission or presentation.
+    // Paused, muted, grace and already-stopped callbacks are excluded.
+    if (benchmark != null && _qaFlutterTimings != null &&
+        !benchmark.clock.isStopped) {
+      final scheduler = SchedulerBinding.instance;
+      benchmark.frameOwnership.registerObservedFrame(
+        schedulerTimestampUs:
+            scheduler.currentSystemFrameTimeStamp.inMicroseconds,
+        engineFrameNumber: scheduler.platformDispatcher.frameData.frameNumber,
+      );
+    }
+
     final rawDt = (_lastTime == Duration.zero)
         ? 0.016
         : (elapsed - _lastTime).inMicroseconds / 1e6;
+
+    // TJ-45H observes this existing Ticker callback without scheduling
+    // additional frames or changing frame pacing.
+    final schedulerStats = _qaSchedulerStats;
+    if (schedulerStats != null) {
+      final scheduler = SchedulerBinding.instance;
+      final rawStampUs =
+          scheduler.currentSystemFrameTimeStamp.inMicroseconds;
+      final sample = schedulerStats.recordTick(
+        tickerElapsedUs: elapsed.inMicroseconds,
+        engineFrameStampUs: rawStampUs,
+        wallStampUs: schedulerStats.clockUs,
+        transientPhase: scheduler.schedulerPhase == SchedulerPhase.transientCallbacks,
+        debugVisible: widget.gameState.screenMode == ScreenMode.debug,
+      );
+      // Same existing callback, same frame ID, no extra scheduling.
+      final frameProbe = QaFrameRequestBinding.active;
+      if (frameProbe != null) {
+        final observation = frameProbe.stats.recordTicker(
+          tickerSample: schedulerStats.tickSamples,
+          wallUs: frameProbe.stats.clockUs,
+          rawStampUs: rawStampUs,
+        );
+        // TJ-45N: at most 32 platform-channel breadcrumbs per RUN,
+        // only for slow request-to-begin events already detected by TJ-45K.
+        // The marker is created after the observed callback; it does NOT
+        // timestamp native VSync or prove actual Surface presentation.
+        if (QaAppFrameTraceFlags.enabled && observation != null &&
+            (observation.requestToBeginUs ?? 0) >=
+                QaFrameRequestStats.slowThresholdUs) {
+          final generation =
+              frameProbe.stats.reserveQaSlowFrameMarker(observation);
+          if (generation != null) {
+            // The reply establishes native receipt, NOT that Perfetto
+            // recorded the marker or the screen presented this frame.
+            unawaited(_submitQaSlowFrameMarker(
+              frameProbe.stats, observation, generation,
+            ));
+          }
+        }
+      }
+      if (sample != null) {
+        scheduler.addPostFrameCallback((_) {
+          if (!mounted) return;
+          schedulerStats.recordPostFrame(
+            sample, schedulerStats.clockUs,
+            scheduler.currentSystemFrameTimeStamp.inMicroseconds,
+          );
+        });
+      }
+    }
 
     _lastTime = elapsed;
 
@@ -602,11 +981,110 @@ class _GameScreenState extends State<GameScreen>
     _fps = (_fps == 0.0) ? instFps : (_fps * 0.9 + instFps * 0.1);
     _perfTraceClock += rawDt;
     final isPerfHitch = rawDt >= _perfHitchDt;
+    _qaFrameGaps?.record(
+      rawDeltaSeconds: rawDt,
+      runSeconds: widget.spawner.engineElapsedSeconds,
+    );
     if (isPerfHitch) {
       _perfHitchCount++;
     }
     widget.gameState.viewportHeight = _lastSize.height;
 
+    // Monotonic wall time of this tick's synchronous game update only.
+    // The preceding ticker gap is a separate clock; do not infer causality.
+    final updateStartUs = _qaUpdateClock?.elapsedMicroseconds;
+    final continueFrame = benchmark == null
+        ? _updateGameplayStep(dt)
+        : _advanceBenchmarkGameplay(benchmark, elapsed);
+    if (benchmark != null && benchmark.clock.isStopped) {
+      benchmark.frameOwnership.seal();
+    }
+    if (!continueFrame) {
+      if (_finishBoundedBenchmark()) return;
+      if (mounted) setState(() {});
+      return;
+    }
+
+    if (isPerfHitch || _perfTraceClock >= _perfTraceInterval) {
+      _logPerfTrace(
+        label: isPerfHitch ? 'HITCH' : 'SNAP',
+        rawDt: rawDt,
+        dt: dt,
+      );
+
+      if (_perfTraceClock >= _perfTraceInterval) {
+        _perfTraceClock = 0.0;
+      }
+    }
+
+    if (updateStartUs != null) {
+      _qaGameUpdateTimings?.record(
+        durationMicros: _qaUpdateClock!.elapsedMicroseconds - updateStartUs,
+        precedingTickerHitch: isPerfHitch,
+      );
+    }
+    if (_finishBoundedBenchmark()) return;
+    setState(() {});
+  }
+
+  /// Freeze bounded workload ticking and notify the route once, after the
+  /// current frame's synchronous build/paint work. Natural termination may
+  /// finish before the target; the clock retains that distinction.
+  bool _finishBoundedBenchmark() {
+    final session = widget.benchmarkSession;
+    if (session == null || session.clock.targetSteps == null ||
+        !session.clock.isStopped || session.isDisposed) return false;
+    if (_benchmarkCompletionScheduled) return true;
+    _benchmarkCompletionScheduled = true;
+    session.frameOwnership.seal();
+    _ticker.stop();
+    _syncQaRunEvidence();
+    if (mounted) setState(() {});
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || session.isDisposed ||
+          !identical(widget.benchmarkSession, session)) return;
+      widget.onBenchmarkCompleted?.call();
+    });
+    return true;
+  }
+
+  /// Uses the session-owned clock, never the clamped production delta.
+  /// A fresh ticker epoch establishes a baseline without inventing time.
+  /// Frame diagnostics remain outside this batch, once per ticker callback.
+  bool _advanceBenchmarkGameplay(QaBenchmarkSession session, Duration elapsed) {
+    final clock = session.clock;
+    if (!mounted || session.isDisposed ||
+        widget.engine.runLifecycle.state != RunState.running) {
+      clock.stop();
+      return false;
+    }
+    final previous = _benchmarkLastTick;
+    _benchmarkLastTick = elapsed;
+    if (previous == null || clock.isStopped) return true;
+
+    var continueFrame = true;
+    clock.advance(elapsed - previous, (stepDt, stepIndex) {
+      _benchmarkActiveStep = stepIndex;
+      try {
+        continueFrame = _updateGameplayStep(stepDt);
+      } finally {
+        _benchmarkActiveStep = null;
+      }
+      // The helper's bool controls legacy diagnostics, not run state.
+      // Stop after a successful terminal step, before any subsequent step.
+      if (!continueFrame || !mounted || session.isDisposed ||
+          widget.engine.runLifecycle.state != RunState.running) {
+        clock.stop();
+      }
+    });
+    return continueFrame && mounted && !session.isDisposed;
+  }
+
+  /// Advances gameplay once, without recording ticker/frame diagnostics.
+  /// False preserves the existing early-victory path, which skips the
+  /// remaining frame diagnostics. Other run-end paths retain their behavior.
+  /// This still uses existing gameplay clocks and is not deterministic yet.
+  bool _updateGameplayStep(double dt) {
     widget.engine.update(dt);
 
     final shieldNow =
@@ -748,8 +1226,7 @@ class _GameScreenState extends State<GameScreen>
       widget.engine.runLifecycle.endRun(EndReason.victory);
       _syncQaRunEvidence();
       _maybeSubmitLeaderboard();
-      if (mounted) setState(() {});
-      return;
+      return false;
     }
 
     if (!_canCountMisses && _balloons.isNotEmpty) {
@@ -868,10 +1345,9 @@ class _GameScreenState extends State<GameScreen>
     }
 
     if (escapedThisTick > 0) {
-      final tapTime = _controller.lastTapTime;
+      final tapAge = _controller.timeSinceLastTap;
 
-      if (tapTime != null &&
-          DateTime.now().difference(tapTime) < _mercyWindow) {
+      if (tapAge != null && tapAge < _mercyWindow) {
         widget.gameState.recordMercyEscapePrevention(
           escapesPrevented: escapedThisTick,
           world: widget.spawner.currentWorld,
@@ -930,17 +1406,45 @@ class _GameScreenState extends State<GameScreen>
 
     _controller.update(_balloons, dt);
 
-    _autoTapController
-      ..enabled = widget.gameState.autoTapEnabled
-      ..mode = _autoTapModeFromIndex(widget.gameState.autoTapModeIndex);
+    // Legacy QA auto-tap uses wall time and frame-sensitive input behavior.
+    // Never consume legacy settings in a benchmark.
+    if (widget.benchmarkSession == null) {
+      _autoTapController
+        ..enabled = widget.gameState.autoTapEnabled
+        ..mode = _autoTapModeFromIndex(widget.gameState.autoTapModeIndex);
 
-    _autoTapController.update(
-      canTap:
-          !_showIntro && !_isRunEnded && !_isGameplayFrozenByLifecycle && _canCountMisses,
-      lastSize: _lastSize,
-      balloons: _balloons,
-      onTapAt: _handleAutoTapAt,
-    );
+      _autoTapController.update(
+        canTap:
+            !_showIntro && !_isRunEnded && !_isGameplayFrozenByLifecycle && _canCountMisses,
+        lastSize: _lastSize,
+        balloons: _balloons,
+        onTapAt: _handleAutoTapAt,
+      );
+    } else if (widget.benchmarkSession!.autoTapMode != null) {
+      final step = _benchmarkActiveStep!;
+      if (step >= _benchmarkInputWarmupSteps &&
+          !_isRunEnded &&
+          !_isGameplayFrozenByLifecycle &&
+          _canCountMisses &&
+          _lastSize.width > 0 &&
+          _lastSize.height > 0) {
+        // Exclude off-screen targets: a pop should exercise visible rendering.
+        final visible = _balloons.where((balloon) =>
+            !balloon.isPopped &&
+            balloon.y >= 0 &&
+            balloon.y <= _lastSize.height &&
+            balloon.xOffset >= -1 &&
+            balloon.xOffset <= 1).toList();
+        _autoTapController.update(
+          canTap: true,
+          lastSize: _lastSize,
+          balloons: visible,
+          onTapAt: _handleBenchmarkTapAt,
+          benchmarkElapsedMs: step * Duration.millisecondsPerSecond ~/
+              QaBenchmarkClock.stepsPerSecond,
+        );
+      }
+    }
 
     final escapesNow =
         _syncQaRunEvidence();
@@ -963,24 +1467,12 @@ class _GameScreenState extends State<GameScreen>
       world4Pops: BalloonSpawner.world4Pops,
     );
 
-    if (isPerfHitch || _perfTraceClock >= _perfTraceInterval) {
-      _logPerfTrace(
-        label: isPerfHitch ? 'HITCH' : 'SNAP',
-        rawDt: rawDt,
-        dt: dt,
-      );
-
-      if (_perfTraceClock >= _perfTraceInterval) {
-        _perfTraceClock = 0.0;
-      }
-    }
-
-    setState(() {});
+    return true;
   }
 
   void _maybeSubmitLeaderboard() {
     // Level-based attempts must not contaminate Endless Arcade rankings.
-    if (_isSkyward) return;
+    if (_isSkyward || widget.spawner.benchmarkSeed != null) return;
     final summary = widget.engine.runLifecycle.latestSummary;
     if (summary == null) return;
 
@@ -1028,6 +1520,7 @@ class _GameScreenState extends State<GameScreen>
   }
 
   void _toggleAutoTap() {
+    if (widget.benchmarkSession != null) return;
     setState(() {
       widget.gameState.toggleAutoTap();
     });
@@ -1038,6 +1531,7 @@ class _GameScreenState extends State<GameScreen>
   }
 
   void _cycleAutoTapMode() {
+    if (widget.benchmarkSession != null) return;
     setState(() {
       widget.gameState.cycleAutoTapMode();
     });
@@ -1112,7 +1606,7 @@ class _GameScreenState extends State<GameScreen>
         isPerfect: false,
       );
       // Keep auxiliary effects lightweight on lower-end Android devices.
-      _particles.addAll(PopParticle.burst(x, peer.y).take(5));
+      _particles.addAll(_burstParticles(x, peer.y).take(5));
       _shockwaves.add(
         PopShockwave(x: x, y: peer.y, age: 0, life: 0.28),
       );
@@ -1129,6 +1623,30 @@ class _GameScreenState extends State<GameScreen>
   }
 
   void _handleTap(TapDownDetails details) {
+    // Manual and legacy QA taps cannot alter a controlled benchmark workload.
+    if (widget.benchmarkSession != null) return;
+    _applyGameplayTap(details);
+  }
+
+  /// Private entry point for the explicitly configured benchmark controller.
+  /// Only an opted-in, live benchmark may tap inside its logical step.
+  void _handleBenchmarkTapAt(Offset localPosition) {
+    final session = widget.benchmarkSession;
+    if (session == null ||
+        session.autoTapMode == null ||
+        session.isDisposed ||
+        session.clock.isStopped ||
+        _benchmarkActiveStep == null ||
+        !mounted) {
+      return;
+    }
+    _applyGameplayTap(TapDownDetails(
+      localPosition: localPosition,
+      globalPosition: localPosition,
+    ));
+  }
+
+  void _applyGameplayTap(TapDownDetails details) {
     if (_showIntro) return;
     if (_isGameplayFrozenByLifecycle) return;
     if (_isRunEnded || !_canCountMisses) return;
@@ -1164,7 +1682,9 @@ class _GameScreenState extends State<GameScreen>
       controller: _controller,
       surge: _surge,
       balloonRadius: balloonRadius,
-      hitForgiveness: _effectiveHitForgiveness,
+      hitForgiveness: widget.benchmarkSession == null
+          ? _effectiveHitForgiveness
+          : hitForgiveness,
     );
 
     final missesAfter = _controller.missCount;
@@ -1193,7 +1713,7 @@ class _GameScreenState extends State<GameScreen>
         final dist = sqrt(dx * dx + dy * dy);
 
         if (dist < balloonRadius + 32 && dist > balloonRadius) {
-          final nearMissBurst = PopParticle.burst(p.dx, p.dy);
+          final nearMissBurst = _burstParticles(p.dx, p.dy);
 
           _particles.addAll(
             nearMissBurst
@@ -1268,7 +1788,7 @@ class _GameScreenState extends State<GameScreen>
     final shouldPlayPopSound =
         !_skipPopAudioDuringLagForgiveness || _lagForgivenessTicks == 0;
 
-    if (shouldPlayPopSound) {
+    if (widget.benchmarkSession == null && shouldPlayPopSound) {
       AudioPlayerService.playPop();
     }
 
@@ -1279,13 +1799,13 @@ class _GameScreenState extends State<GameScreen>
       isPerfect: _controller.lastTapPerfect,
     );
 
-    final popBurst = PopParticle.burst(p.dx, p.dy);
+    final popBurst = _burstParticles(p.dx, p.dy);
     _particles.addAll(
       popBurst.take(_controller.timingLockActive ? 6 : 10),
     );
 
     if (_controller.timingLockActive) {
-      final timingBurst = PopParticle.burst(p.dx, p.dy);
+      final timingBurst = _burstParticles(p.dx, p.dy);
 
       _particles.addAll(
         timingBurst.take(3).map((p) => PopParticle(
@@ -1334,7 +1854,7 @@ class _GameScreenState extends State<GameScreen>
     final prevMilestone = _milestoneForStreak(prevStreak);
     final nextMilestone = _milestoneForStreak(nextStreak);
 
-    if (nextMilestone > prevMilestone) {
+    if (widget.benchmarkSession == null && nextMilestone > prevMilestone) {
       AudioPlayerService.playStreakMilestone(nextMilestone);
     }
 
@@ -1401,6 +1921,8 @@ class _GameScreenState extends State<GameScreen>
   }
 
   void _replay() {
+    // Benchmark replay must create a fresh session; never reuse a stopped clock.
+    if (widget.benchmarkSession != null) return;
     _leadController.reset();
     _windController.reset();
     _ribbonController.reset();
@@ -1431,6 +1953,15 @@ class _GameScreenState extends State<GameScreen>
 
     widget.gameState.clearLogs();
     widget.gameState.resetRunEvidence();
+    if (QaClockEpochFlags.enabled) {
+      // Replays in the same app session must not inherit old clock epochs.
+      final frameProbe = QaFrameRequestBinding.active;
+      if (frameProbe != null) {
+        frameProbe.stats.reset();
+        frameProbe.handoff.reset();
+        unawaited(frameProbe.handoff.samplePhase('runStart'));
+      }
+    }
 
     _previousShieldState = false;
     _perfHitchCount = 0;
@@ -1446,6 +1977,7 @@ class _GameScreenState extends State<GameScreen>
   }
 
   Future<void> _revive() async {
+    if (widget.spawner.benchmarkSeed != null) return;
     final summary = widget.engine.runLifecycle.latestSummary;
     if (summary == null || summary.endReason == EndReason.victory) return;
 
@@ -1503,7 +2035,13 @@ class _GameScreenState extends State<GameScreen>
 
   @override
   void dispose() {
+    widget.benchmarkSession?.clock.stop();
+    widget.benchmarkSession?.frameOwnership.freeze();
+    if (_qaFlutterTimings != null) {
+      WidgetsBinding.instance.removeTimingsCallback(_onFlutterTimings);
+    }
     _nativeLifecycleChannel.setMethodCallHandler(null);
+    unawaited(QaAndroidWindowFrames.stop());
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     WidgetsBinding.instance.removeObserver(this);
     _shieldFlashTimer?.cancel();
@@ -1591,11 +2129,16 @@ class _GameScreenState extends State<GameScreen>
 
   @override
   Widget build(BuildContext context) {
+    final uiStats = widget.gameState.qaUiBuildStats;
+    final scaffoldStart = uiStats?.begin(QaUiBuildStage.gameScaffold);
+    try {
     final summary = widget.engine.runLifecycle.latestSummary;
 
     return Scaffold(
       body: LayoutBuilder(
         builder: (context, constraints) {
+          final layoutStart = uiStats?.begin(QaUiBuildStage.gameLayout);
+          try {
           _lastSize = constraints.biggest;
 
           final currentWorld = widget.spawner.currentWorld;
@@ -1668,6 +2211,11 @@ class _GameScreenState extends State<GameScreen>
                 missPopups: _missPopups,
                 popShake: _popShake,
                 gameState: widget.gameState,
+                balloonArtwork: widget.benchmarkSession?.balloonArtwork ??
+                    QaBenchmarkBalloonArtwork.control,
+                sceneIsolation: widget.benchmarkSession?.sceneIsolation ??
+                    QaBenchmarkSceneIsolation.control,
+                scoreArtworkCache: widget.benchmarkSession?.scoreArtworkCache,
                 onTapDown: _handleTap,
                 onLongPress: _handleLongPress,
                 showHud: _showHud,
@@ -1713,7 +2261,8 @@ class _GameScreenState extends State<GameScreen>
                       ? widget.onSkywardNext
                       : null,
                 ),
-              if (!_isSkyward && _isRunEnded && summary != null)
+              if (widget.benchmarkSession == null &&
+                  !_isSkyward && _isRunEnded && summary != null)
                 RunEndOverlay(
                   state: RunEndState.fromSummary(summary),
                   onReplay: _replay,
@@ -1728,6 +2277,41 @@ class _GameScreenState extends State<GameScreen>
                     );
                   },
                   engine: widget.engine,
+                ),
+              if (widget.benchmarkSession != null && _isRunEnded)
+                Positioned.fill(
+                  child: ColoredBox(
+                    color: const Color(0xE6000000),
+                    child: Center(
+                      child: Material(
+                        color: Colors.transparent,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Text(
+                              'QA BENCHMARK ENDED',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 24,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              summary?.endReason.name ?? 'ended',
+                              style: const TextStyle(color: Colors.white70),
+                            ),
+                            const SizedBox(height: 20),
+                            ElevatedButton(
+                              key: const ValueKey('qa-benchmark-finish'),
+                              onPressed: _returnToMainMenu,
+                              child: const Text('FINISH BENCHMARK'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               if (_reviveFlashActive)
                 Positioned.fill(
@@ -1760,7 +2344,8 @@ class _GameScreenState extends State<GameScreen>
                     ),
                   ),
                 ),
-              if ((!_isSkyward || !_isRunEnded) &&
+              if (widget.benchmarkSession == null &&
+                  (!_isSkyward || !_isRunEnded) &&
                   _showHud && (kDebugMode || kEnableQaAutoTap))
                 Positioned(
                   top: 104,
@@ -1799,17 +2384,24 @@ class _GameScreenState extends State<GameScreen>
                       ),
                       child: IconButton(
                         icon: Icon(
-                          widget.engine.isMuted
+                          widget.benchmarkSession != null || widget.engine.isMuted
                               ? Icons.volume_off
                               : Icons.volume_up,
                           color: Colors.white,
                         ),
-                        onPressed: () async {
-                          final muted = await widget.engine.toggleMute();
-                          AudioPlayerService.setMuted(muted);
-                          if (!mounted) return;
-                          setState(() {});
-                        },
+                        // Benchmark audio is fixed silent; do not expose a
+                        // control that can modify the global player service.
+                        tooltip: widget.benchmarkSession != null
+                            ? 'Benchmark audio disabled'
+                            : null,
+                        onPressed: widget.benchmarkSession != null
+                            ? null
+                            : () async {
+                                final muted = await widget.engine.toggleMute();
+                                AudioPlayerService.setMuted(muted);
+                                if (!mounted) return;
+                                setState(() {});
+                              },
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -1853,9 +2445,19 @@ class _GameScreenState extends State<GameScreen>
               ),
             ],
           );
+          } finally {
+            if (layoutStart != null) {
+              uiStats!.end(QaUiBuildStage.gameLayout, layoutStart);
+            }
+          }
         },
       ),
     );
+    } finally {
+      if (scaffoldStart != null) {
+        uiStats!.end(QaUiBuildStage.gameScaffold, scaffoldStart);
+      }
+    }
   }
 
   Color _backgroundForWorld(int world) {

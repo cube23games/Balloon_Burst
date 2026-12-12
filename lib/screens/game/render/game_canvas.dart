@@ -2,6 +2,8 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 
 import 'package:balloon_burst/game/game_state.dart';
+import 'package:balloon_burst/debug/qa_paint_cost_stats.dart';
+import 'package:balloon_burst/debug/qa_benchmark_flags.dart';
 import 'package:balloon_burst/game/balloon_painter.dart';
 import 'package:balloon_burst/gameplay/balloon.dart';
 import 'package:balloon_burst/screens/game/effects/miss_popup.dart';
@@ -9,6 +11,7 @@ import 'package:balloon_burst/screens/game/effects/pop_particle.dart';
 import 'package:balloon_burst/screens/game/effects/pop_shockwave.dart';
 import 'package:balloon_burst/tj_engine/juice/models/score_burst.dart';
 
+import 'score_burst_artwork_cache.dart';
 import '../effects/world_surge_pulse.dart';
 import '../effects/lightning_painter.dart';
 import '../debug/debug_hud.dart';
@@ -28,6 +31,9 @@ class GameCanvas extends StatefulWidget {
   final List<MissPopup> missPopups;
   final double popShake;
   final GameState gameState;
+  final QaBenchmarkBalloonArtwork balloonArtwork;
+  final QaBenchmarkSceneIsolation sceneIsolation;
+  final ScoreBurstArtworkCache? scoreArtworkCache;
 
   final VoidCallback onLongPress;
   final GestureTapDownCallback onTapDown;
@@ -54,6 +60,9 @@ class GameCanvas extends StatefulWidget {
     required this.missPopups,
     required this.popShake,
     required this.gameState,
+    this.balloonArtwork = QaBenchmarkBalloonArtwork.control,
+    this.sceneIsolation = QaBenchmarkSceneIsolation.control,
+    this.scoreArtworkCache,
     required this.onLongPress,
     required this.onTapDown,
     required this.showHud,
@@ -355,12 +364,22 @@ class _GameCanvasState extends State<GameCanvas>
     );
   }
 
+  CustomPainter _qaPaintWrapper(CustomPainter delegate, String category) {
+    final stats = widget.gameState.qaPaintCostStats;
+    return stats == null
+        ? delegate
+        : _QaMeasuredPainter(delegate, stats, category);
+  }
+
   Widget _buildParticlesOverlay() {
     if (widget.particles.isEmpty) return const SizedBox.shrink();
 
     return IgnorePointer(
       child: CustomPaint(
-        painter: _ParticlesPainter(widget.particles),
+        key: QaBenchmarkFlags.enabled
+            ? const ValueKey('qa-benchmark-particles') : null,
+        painter: _qaPaintWrapper(
+          _ParticlesPainter(widget.particles), QaPaintCostStats.particles),
         size: Size.infinite,
       ),
     );
@@ -371,13 +390,18 @@ class _GameCanvasState extends State<GameCanvas>
 
     return IgnorePointer(
       child: CustomPaint(
-        painter: _ScoreBurstsPainter(
+        key: QaBenchmarkFlags.enabled
+            ? const ValueKey('qa-benchmark-score-bursts') : null,
+        painter: _qaPaintWrapper(_ScoreBurstsPainter(
           bursts: widget.scoreBursts,
           burstColor: _burstColor(),
           perfectColor: _perfectBurstColor(),
           burstShadows: _burstShadows(),
           perfectShadows: _perfectBurstShadows(),
-        ),
+          artworkCache: QaBenchmarkFlags.enabled ? widget.scoreArtworkCache : null,
+          devicePixelRatio: widget.scoreArtworkCache != null && QaBenchmarkFlags.enabled
+              ? MediaQuery.devicePixelRatioOf(context) : 1.0,
+        ), QaPaintCostStats.scoreBursts),
         size: Size.infinite,
       ),
     );
@@ -423,7 +447,10 @@ class _GameCanvasState extends State<GameCanvas>
 
     return IgnorePointer(
       child: CustomPaint(
-        painter: _ShockwavePainter(widget.shockwaves),
+        key: QaBenchmarkFlags.enabled
+            ? const ValueKey('qa-benchmark-shockwaves') : null,
+        painter: _qaPaintWrapper(
+          _ShockwavePainter(widget.shockwaves), QaPaintCostStats.shockwaves),
         size: Size.infinite,
       ),
     );
@@ -478,6 +505,8 @@ class _GameCanvasState extends State<GameCanvas>
     return Positioned.fill(
       child: IgnorePointer(
         child: Opacity(
+          key: QaBenchmarkFlags.enabled
+              ? const ValueKey('qa-benchmark-combo-glow') : null,
           opacity: opacity,
           child: DecoratedBox(
             decoration: BoxDecoration(
@@ -535,6 +564,9 @@ class _GameCanvasState extends State<GameCanvas>
 
   @override
   Widget build(BuildContext context) {
+    final isolation = QaBenchmarkFlags.enabled
+        ? widget.sceneIsolation
+        : QaBenchmarkSceneIsolation.control;
     return SizedBox.expand(
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -616,6 +648,7 @@ class _GameCanvasState extends State<GameCanvas>
                         widget.gameState,
                         widget.currentWorld,
                         streak: widget.streak,
+                        balloonArtwork: widget.balloonArtwork,
                       ),
                     ),
                   ),
@@ -629,12 +662,12 @@ class _GameCanvasState extends State<GameCanvas>
                       ),
                     ),
                   ),
-                _buildComboGlowOverlay(),
-                _buildShockwaveOverlay(),
-                _buildParticlesOverlay(),
-                _buildScoreBurstsOverlay(),
-                _buildMissPopupsOverlay(),
-                _buildStreakOverlay(),
+                if (!isolation.suppressComboGlow) _buildComboGlowOverlay(),
+                if (!isolation.suppressPopOverlays) _buildShockwaveOverlay(),
+                if (!isolation.suppressPopOverlays) _buildParticlesOverlay(),
+                if (!isolation.suppressScoreBursts) _buildScoreBurstsOverlay(),
+                if (!isolation.suppressPopOverlays) _buildMissPopupsOverlay(),
+                if (!isolation.suppressPopOverlays) _buildStreakOverlay(),
                 if (widget.showHud)
                   DebugHud(
                     fps: widget.fps,
@@ -654,12 +687,36 @@ class _GameCanvasState extends State<GameCanvas>
   }
 }
 
+/// TJ-45O-A: wraps the existing painter only in the explicit diagnostic APK.
+/// No extra layer, repaint callback, raster thread timing or frame scheduling.
+class _QaMeasuredPainter extends CustomPainter {
+  final CustomPainter delegate;
+  final QaPaintCostStats stats;
+  final String category;
+  _QaMeasuredPainter(this.delegate, this.stats, this.category);
+
+  @override
+  void paint(Canvas canvas, Size size) =>
+      stats.measure(category, () => delegate.paint(canvas, size));
+
+  @override
+  bool shouldRepaint(covariant _QaMeasuredPainter oldDelegate) {
+    if (delegate.runtimeType != oldDelegate.delegate.runtimeType ||
+        category != oldDelegate.category) {
+      return true;
+    }
+    return delegate.shouldRepaint(oldDelegate.delegate);
+  }
+}
+
 class _ScoreBurstsPainter extends CustomPainter {
   final List<ScoreBurst> bursts;
   final Color burstColor;
   final Color perfectColor;
   final List<Shadow> burstShadows;
   final List<Shadow> perfectShadows;
+  final ScoreBurstArtworkCache? artworkCache;
+  final double devicePixelRatio;
 
   _ScoreBurstsPainter({
     required this.bursts,
@@ -667,6 +724,8 @@ class _ScoreBurstsPainter extends CustomPainter {
     required this.perfectColor,
     required this.burstShadows,
     required this.perfectShadows,
+    this.artworkCache,
+    this.devicePixelRatio = 1.0,
   });
 
   @override
@@ -680,6 +739,21 @@ class _ScoreBurstsPainter extends CustomPainter {
       final scale = b.isPerfect ? (1.0 + ((1.0 - t) * 0.12)) : 1.0;
 
       final baseShadows = b.isPerfect ? perfectShadows : burstShadows;
+      final cache = artworkCache;
+      if (cache != null && cache.paint(
+        canvas,
+        text: b.isPerfect ? 'PERFECT!' : '+${b.value}',
+        color: b.isPerfect ? perfectColor : burstColor,
+        shadows: baseShadows,
+        isPerfect: b.isPerfect,
+        devicePixelRatio: devicePixelRatio,
+        left: b.isPerfect ? b.x - 34 : b.x - 10,
+        top: (b.y - rise) - (b.isPerfect ? 22 : 18),
+        scale: scale,
+        fade: fade,
+      )) {
+        continue;
+      }
       final fadedShadows = baseShadows
           .map(
             (s) => Shadow(
