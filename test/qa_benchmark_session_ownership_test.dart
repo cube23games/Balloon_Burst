@@ -1997,6 +1997,16 @@ void main() {
 
     testWidgets('graphics probe cancellation and lifecycle interruption stop requests',
         (tester) async {
+      const surfaceChannel = MethodChannel('com.cube23.balloonburst/lifecycle');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var surfaceQueries = 0;
+      messenger.setMockMethodCallHandler(surfaceChannel, (call) async {
+        if (call.method != 'getQaRenderSurface') return null;
+        surfaceQueries++;
+        // An interrupted run must still export when native identification fails.
+        throw PlatformException(code: 'surface-unavailable');
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(surfaceChannel, null));
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       final navigator = GlobalKey<NavigatorState>();
       await tester.pumpWidget(routeHost(navigator));
@@ -2016,17 +2026,21 @@ void main() {
           tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
           tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
           await tester.pump(QaGraphicsProbeScreen.drain);
-          await tester.pump();
-          final json = jsonDecode(tester.widget<SelectableText>(find.byKey(
-              const ValueKey('qa-graphics-report-json'))).data!)
+          await tester.pumpAndSettle();
+          final report = find.byKey(const ValueKey('qa-graphics-report-json'));
+          expect(report, findsOneWidget);
+          final json = jsonDecode(tester.widget<SelectableText>(report).data!)
               as Map<String, dynamic>;
           expect(json['captureReason'], 'lifecycleInterrupted');
+          expect(json['renderSurfaceObservation']['observedSurface'], 'unverified');
+          expect(json['evidence']['frameOwnership']['receiptFrozen'], isTrue);
         }
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
         await tester.pump(const Duration(seconds: 12));
         expect(find.byType(QaGraphicsProbeScreen), findsNothing);
         expect(find.text('QA route test host'), findsOneWidget);
+        expect(surfaceQueries, interrupted ? 1 : 0);
       }
       await tester.pumpWidget(const SizedBox.shrink());
       expect(tester.takeException(), isNull);
