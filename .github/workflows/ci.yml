@@ -20,6 +20,8 @@ jobs:
     # All other branches and main retain the existing full-build policy.
     # Add full-apk-build to the PR to request signed acceptance artifacts.
     env:
+      # Set disabled for a signed release rollback; QA comparisons stay intact.
+      BB_RELEASE_TEXTURE_POLICY: enabled
       BB_CI_PROFILE: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'tj-45o-b-raster-isolation-qa' && !contains(github.event.pull_request.labels.*.name, 'full-apk-build') && 'regression-only' || 'full' }}
 
     steps:
@@ -47,6 +49,10 @@ jobs:
           bash -n tools/build_apk_with_network_retry.sh
           python3 tools/qa_render_backend_manifest.py self-test
           python3 tools/qa_render_surface_manifest.py self-test
+          policy_classes="$(mktemp -d)"
+          javac -d "$policy_classes" android/app/src/main/java/com/cube23/balloonburst/ReleaseRenderSurfacePolicy.java tools/ReleaseRenderSurfacePolicyTest.java
+          java -cp "$policy_classes" ReleaseRenderSurfacePolicyTest
+          rm -rf "$policy_classes"
           python3 tools/qa_native_probe_manifest.py self-test
           python3 tools/tj45n_correlate.py --self-test
           flutter test --dart-define=TJ45O_PAINT_COST=true test/qa_paint_cost_stats_test.dart
@@ -199,6 +205,7 @@ jobs:
           cp \
             build/app/outputs/flutter-apk/app-release.apk \
             artifacts/balloon-burst-public-release.apk
+          git diff --exit-code -- android/app/src/main/AndroidManifest.xml
 
       - name: Build internal QA APK
         if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
@@ -369,6 +376,7 @@ jobs:
           flutter pub get
           bash tools/build_apk_with_network_retry.sh qa-paint-cost
           cp build/app/outputs/flutter-apk/app-release.apk artifacts/balloon-burst-internal-qa-paint-cost.apk
+          git diff --exit-code -- android/app/src/main/AndroidManifest.xml
 
       - name: Build TJ-45O-B controlled benchmark QA APK (NOT FOR RELEASE)
         if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
@@ -545,6 +553,11 @@ jobs:
               python3 tools/qa_render_backend_manifest.py verify default "$RUNNER_TEMP/native-probe-manifest.txt"
             fi
             python3 tools/qa_render_surface_manifest.py verify "$surface_expected" "$RUNNER_TEMP/native-probe-manifest.txt"
+            release_expected=disabled
+            if [[ "$BB_RELEASE_TEXTURE_POLICY" == enabled && ( "$apk" == "$public" || "$apk" == "$paint_cost" ) ]]; then
+              release_expected=enabled
+            fi
+            python3 tools/qa_render_surface_manifest.py verify-release "$release_expected" "$RUNNER_TEMP/native-probe-manifest.txt"
           done
           {
             echo "### Stable APK signing verified"

@@ -15,6 +15,9 @@ fi
 mode="$1"
 requested_backend=default
 requested_surface=default
+# One build-time rollback switch, independent of QA comparison variants.
+release_texture_policy="${BB_RELEASE_TEXTURE_POLICY:-enabled}"
+case "$release_texture_policy" in enabled|disabled) ;; *) echo "Invalid BB_RELEASE_TEXTURE_POLICY" >&2; exit 64 ;; esac
 if [[ "$mode" == qa-benchmark-legacy ]]; then
   mode=qa-benchmark
   requested_backend=impellerDisabled
@@ -126,13 +129,22 @@ cleanup() {
   exit "$result"
 }
 trap cleanup EXIT
-if [[ "$mode" == qa-benchmark ]]; then
+release_surface_enabled=false
+if [[ "$release_texture_policy" == enabled && ( "$mode" == public || "$mode" == qa-paint-cost ) ]]; then
+  release_surface_enabled=true
+fi
+if [[ "$mode" == qa-benchmark || "$release_surface_enabled" == true ]]; then
   backup_candidate="$(mktemp "${RUNNER_TEMP:-/tmp}/balloon-manifest.XXXXXXXX.xml")"
   if ! cp "$manifest" "$backup_candidate"; then
     rm -f "$backup_candidate"
     exit 1
   fi
   manifest_backup="$backup_candidate"
+fi
+if [[ "$release_surface_enabled" == true ]]; then
+  python3 tools/qa_render_surface_manifest.py release-opt-in "$manifest"
+fi
+if [[ "$mode" == qa-benchmark ]]; then
   # Declare the non-exported native probe ONLY in controlled benchmark APKs.
   # Restore the exact original bytes on success or failure.
   python3 tools/qa_native_probe_manifest.py add "$manifest"

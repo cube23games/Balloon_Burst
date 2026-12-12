@@ -357,7 +357,9 @@ class _GameScreenState extends State<GameScreen>
         'systemAvail=${value('systemAvailMb')}MB '
         'systemTotal=${value('systemTotalMb')}MB '
         'threshold=${value('systemThresholdMb')}MB '
-        'lowMemory=${value('lowMemory')}',
+        'lowMemory=${value('lowMemory')} '
+        'surfacePolicy=${value('surfacePolicy')} '
+        'observedRenderSurface=${value('observedRenderSurface')}',
         type: DebugEventType.system,
       );
     } catch (_) {

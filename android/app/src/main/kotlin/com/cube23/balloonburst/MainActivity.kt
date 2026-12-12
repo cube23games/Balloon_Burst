@@ -56,8 +56,20 @@ class MainActivity : FlutterActivity() {
         return info.metaData?.getBoolean("com.cube23.balloonburst.QaTextureView", false) == true
     }
 
+    // Select once per Activity, before Flutter creates its rendering view.
+    // No persisted preference, Intent extra or per-frame decision.
+    private val surfacePolicy by lazy {
+        @Suppress("DEPRECATION")
+        val info = packageManager.getApplicationInfo(packageName, PackageManager.GET_META_DATA)
+        ReleaseRenderSurfacePolicy.select(
+            qaTextureRequested(),
+            info.metaData?.getBoolean("com.cube23.balloonburst.ReleaseTexturePolicy", false) == true,
+            Build.MANUFACTURER, Build.MODEL, Build.VERSION.SDK_INT
+        )
+    }
+
     override fun getRenderMode(): RenderMode =
-        if (qaTextureRequested()) RenderMode.texture else super.getRenderMode()
+        if (surfacePolicy.useTexture()) RenderMode.texture else super.getRenderMode()
 
     // Inspect the installed view hierarchy, not the requested render mode.
     // Called outside the measured interval; no frame listener is installed.
@@ -82,7 +94,8 @@ class MainActivity : FlutterActivity() {
             "observedSurface" to actual,
             "matchingViewCount" to matches.size,
             "scope" to "attachedViewAfterDrain",
-            "manifestTextureRequested" to qaTextureRequested()
+            "manifestTextureRequested" to qaTextureRequested(),
+            "surfacePolicy" to surfacePolicy.name
         )
     }
 
@@ -431,7 +444,9 @@ class MainActivity : FlutterActivity() {
             "systemAvailMb" to (memInfo.availMem / bytesPerMb),
             "systemTotalMb" to (memInfo.totalMem / bytesPerMb),
             "systemThresholdMb" to (memInfo.threshold / bytesPerMb),
-            "lowMemory" to memInfo.lowMemory
+            "lowMemory" to memInfo.lowMemory,
+            "surfacePolicy" to surfacePolicy.name,
+            "observedRenderSurface" to (qaRenderSurfaceSnapshot()["observedSurface"] ?: "unverified")
         )
     }
 
