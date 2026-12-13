@@ -404,7 +404,7 @@ class _GameScreenState extends State<GameScreen>
       final enabled = TickerMode.of(context);
       if (_motionTickerEnabled != enabled) {
         _motionTickerEnabled = enabled;
-        _releaseMotion.breakInterval();
+        _releaseMotion?.breakInterval();
       }
     }
     if (widget.benchmarkSession == null) return;
