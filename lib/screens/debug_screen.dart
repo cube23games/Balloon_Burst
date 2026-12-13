@@ -95,6 +95,7 @@ performanceHitches: ${widget.gameState.perfHitchCount}
 qaGlowRenderer: ${QaTightAuraGlow.enabled ? QaTightAuraGlow.variant : QaGradientBalloonGlow.variant}
 ${widget.gameState.qaPaintCostStats?.reportFields ?? ''}
 ${widget.gameState.qaFrameGapStats?.reportFields ?? ''}
+${widget.gameState.releaseMotionStats?.reportFields ?? ''}
 ${widget.gameState.qaFlutterFrameTimingStats?.reportFields ?? ''}
 ${widget.gameState.qaGameUpdateTimingStats?.reportFields ?? ''}
 ${widget.gameState.qaFramePhaseSlowStats?.reportFields ?? ''}

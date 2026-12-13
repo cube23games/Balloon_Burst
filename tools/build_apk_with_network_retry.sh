@@ -4,11 +4,11 @@
 set -euo pipefail
 
 if [[ $# -ne 1 ]]; then
-  echo "Usage: bash tools/build_apk_with_network_retry.sh public|qa|qa-glow|qa-aura-v2|qa-frame-diag|qa-frame-phases|qa-android-presentation|qa-ui-build|qa-frame-scheduler|qa-wall-clock|qa-frame-request|qa-native-handoff|qa-clock-epoch|qa-app-frame|qa-paint-cost|qa-benchmark|qa-benchmark-legacy|qa-benchmark-texture" >&2
+  echo "Usage: bash tools/build_apk_with_network_retry.sh public|qa|qa-glow|qa-aura-v2|qa-frame-diag|qa-frame-phases|qa-android-presentation|qa-ui-build|qa-frame-scheduler|qa-wall-clock|qa-frame-request|qa-native-handoff|qa-clock-epoch|qa-app-frame|qa-paint-cost|qa-release-motion|qa-benchmark|qa-benchmark-legacy|qa-benchmark-texture" >&2
   exit 64
 fi
-if [[ "$1" != public && "$1" != qa && "$1" != qa-glow && "$1" != qa-aura-v2 && "$1" != qa-frame-diag && "$1" != qa-frame-phases && "$1" != qa-android-presentation && "$1" != qa-ui-build && "$1" != qa-frame-scheduler && "$1" != qa-wall-clock && "$1" != qa-frame-request && "$1" != qa-native-handoff && "$1" != qa-clock-epoch && "$1" != qa-app-frame && "$1" != qa-paint-cost && "$1" != qa-benchmark && "$1" != qa-benchmark-legacy && "$1" != qa-benchmark-texture ]]; then
-  echo "Usage: bash tools/build_apk_with_network_retry.sh public|qa|qa-glow|qa-aura-v2|qa-frame-diag|qa-frame-phases|qa-android-presentation|qa-ui-build|qa-frame-scheduler|qa-wall-clock|qa-frame-request|qa-native-handoff|qa-clock-epoch|qa-app-frame|qa-paint-cost|qa-benchmark|qa-benchmark-legacy|qa-benchmark-texture" >&2
+if [[ "$1" != public && "$1" != qa && "$1" != qa-glow && "$1" != qa-aura-v2 && "$1" != qa-frame-diag && "$1" != qa-frame-phases && "$1" != qa-android-presentation && "$1" != qa-ui-build && "$1" != qa-frame-scheduler && "$1" != qa-wall-clock && "$1" != qa-frame-request && "$1" != qa-native-handoff && "$1" != qa-clock-epoch && "$1" != qa-app-frame && "$1" != qa-paint-cost && "$1" != qa-release-motion && "$1" != qa-benchmark && "$1" != qa-benchmark-legacy && "$1" != qa-benchmark-texture ]]; then
+  echo "Usage: bash tools/build_apk_with_network_retry.sh public|qa|qa-glow|qa-aura-v2|qa-frame-diag|qa-frame-phases|qa-android-presentation|qa-ui-build|qa-frame-scheduler|qa-wall-clock|qa-frame-request|qa-native-handoff|qa-clock-epoch|qa-app-frame|qa-paint-cost|qa-release-motion|qa-benchmark|qa-benchmark-legacy|qa-benchmark-texture" >&2
   exit 64
 fi
 
@@ -71,11 +71,10 @@ if [[ "$mode" == qa-paint-cost ]]; then
   command+=(--dart-define=TJ45O_PAINT_COST=true)
 fi
 
-# Dedicated controlled benchmark: keep ordinary QA modes unchanged.
-# Retain the tight-aura V2 renderer used by the current investigation.
-# Enable frame/update timing and sampled paint costs, not the expensive
-# scheduler, wall-clock, handoff or app-frame breadcrumb probes.
-if [[ "$mode" == qa-benchmark ]]; then
+# Embed source provenance in the controlled benchmark and release-motion APKs.
+# The release-motion companion keeps public artwork and auto-tap settings;
+# the independent benchmark retains its existing tight-aura diagnostics.
+if [[ "$mode" == qa-benchmark || "$mode" == qa-release-motion ]]; then
   # Identify the actual checkout, including a PR's synthetic merge commit,
   # rather than labeling a merge build with only the PR head SHA.
   # These are public CI identifiers, not signing credentials.
@@ -99,6 +98,13 @@ if [[ "$mode" == qa-benchmark ]]; then
     "--dart-define=TJ45O_BUILD_RUN_NUMBER=$GITHUB_RUN_NUMBER"
     "--dart-define=TJ45O_BUILD_RUN_ATTEMPT=$GITHUB_RUN_ATTEMPT"
     "--dart-define=TJ45O_BUILD_VARIANT=$mode"
+  )
+fi
+if [[ "$mode" == qa-release-motion ]]; then
+  command+=(--dart-define=TJ45O_RELEASE_MOTION=true)
+fi
+if [[ "$mode" == qa-benchmark ]]; then
+  command+=(
     "--dart-define=TJ45O_REQUESTED_RENDER_BACKEND=$requested_backend"
     "--dart-define=TJ45O_REQUESTED_RENDER_SURFACE=$requested_surface"
     --dart-define=ENABLE_QA_AUTOTAP=true
@@ -130,7 +136,7 @@ cleanup() {
 }
 trap cleanup EXIT
 release_surface_enabled=false
-if [[ "$release_texture_policy" == enabled && ( "$mode" == public || "$mode" == qa-paint-cost ) ]]; then
+if [[ "$release_texture_policy" == enabled && ( "$mode" == public || "$mode" == qa-release-motion ) ]]; then
   release_surface_enabled=true
 fi
 if [[ "$mode" == qa-benchmark || "$release_surface_enabled" == true ]]; then

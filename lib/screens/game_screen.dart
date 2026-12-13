@@ -13,6 +13,7 @@ import 'package:balloon_burst/debug/qa_benchmark_flags.dart';
 import 'package:balloon_burst/debug/qa_benchmark_clock.dart';
 import 'package:balloon_burst/debug/qa_benchmark_session.dart';
 import 'package:balloon_burst/debug/frame_gap_stats.dart';
+import 'package:balloon_burst/debug/release_motion_stats.dart';
 import 'package:balloon_burst/debug/flutter_frame_timing_stats.dart';
 import 'package:balloon_burst/debug/game_update_timing_stats.dart';
 import 'package:balloon_burst/debug/frame_phase_slow_stats.dart';
@@ -158,10 +159,15 @@ class _GameScreenState extends State<GameScreen>
   int _lagForgivenessTicks = 0;
   double _perfTraceClock = 0.0;
   int _perfHitchCount = 0;
+  static const bool _debugReportEnabled =
+      kDebugMode || kEnableQaAutoTap || ReleaseMotionFlags.enabled;
+  final ReleaseMotionStats? _releaseMotion =
+      ReleaseMotionFlags.enabled ? ReleaseMotionStats() : null;
+  bool? _motionTickerEnabled;
   final FrameGapStats? _qaFrameGaps =
-      (kDebugMode || kEnableQaAutoTap) ? FrameGapStats() : null;
+      _debugReportEnabled ? FrameGapStats() : null;
   final FlutterFrameTimingStats? _qaFlutterTimings =
-      (kDebugMode || kEnableQaAutoTap) ? FlutterFrameTimingStats() : null;
+      _debugReportEnabled ? FlutterFrameTimingStats() : null;
   final GameUpdateTimingStats? _qaGameUpdateTimings =
       FramePacingDiagnosticFlags.enabled ? GameUpdateTimingStats() : null;
   final Stopwatch? _qaUpdateClock =
@@ -251,16 +257,18 @@ class _GameScreenState extends State<GameScreen>
     if (stats == null || _benchmarkCompletionScheduled ||
         benchmark?.clock.isStopped == true ||
         _isRunEnded || _isLifecyclePaused ||
-        _resumeGraceUntil != null) return;
+        _resumeGraceUntil != null ||
+        (_releaseMotion != null && (_showIntro ||
+            _motionTickerEnabled == false || widget.gameState.screenMode != ScreenMode.game))) return;
 
     for (final timing in timings) {
       stats.record(
         buildDuration: timing.buildDuration,
         rasterDuration: timing.rasterDuration,
-        vsyncOverhead: FramePacingDiagnosticFlags.enabled
+        vsyncOverhead: (FramePacingDiagnosticFlags.enabled || ReleaseMotionFlags.enabled)
             ? timing.vsyncOverhead
             : null,
-        totalSpan: FramePacingDiagnosticFlags.enabled
+        totalSpan: (FramePacingDiagnosticFlags.enabled || ReleaseMotionFlags.enabled)
             ? timing.totalSpan
             : null,
       );
@@ -392,6 +400,13 @@ class _GameScreenState extends State<GameScreen>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (_releaseMotion != null) {
+      final enabled = TickerMode.of(context);
+      if (_motionTickerEnabled != enabled) {
+        _motionTickerEnabled = enabled;
+        _releaseMotion.breakInterval();
+      }
+    }
     if (widget.benchmarkSession == null) return;
 
     // A muted Flutter ticker can keep accumulating elapsed time even though
@@ -432,6 +447,7 @@ class _GameScreenState extends State<GameScreen>
     if (QaPaintCostStats.enabled) {
       widget.gameState.qaPaintCostStats = QaPaintCostStats();
     }
+    widget.gameState.releaseMotionStats = _releaseMotion;
     widget.gameState.qaFrameGapStats = _qaFrameGaps;
     widget.gameState.qaFlutterFrameTimingStats = _qaFlutterTimings;
     widget.gameState.qaGameUpdateTimingStats = _qaGameUpdateTimings;
@@ -700,6 +716,7 @@ class _GameScreenState extends State<GameScreen>
       return;
     }
 
+    _releaseMotion?.breakInterval();
     _qaSchedulerStats?.markLifecycle('nativePause');
     QaFrameRequestBinding.active?.stats.markLifecycle();
     if (QaClockEpochFlags.enabled) {
@@ -740,6 +757,7 @@ class _GameScreenState extends State<GameScreen>
       return;
     }
 
+    _releaseMotion?.breakInterval();
     _qaSchedulerStats?.markLifecycle('flutterPause');
     QaFrameRequestBinding.active?.stats.markLifecycle();
     if (QaClockEpochFlags.enabled) {
@@ -773,6 +791,7 @@ class _GameScreenState extends State<GameScreen>
     }
 
     final shouldUseGrace = _showLifecyclePauseOverlay;
+    _releaseMotion?.breakInterval();
     _qaSchedulerStats?.markLifecycle('resumeGraceOrSilent');
     QaFrameRequestBinding.active?.stats.markLifecycle();
     if (QaClockEpochFlags.enabled) {
@@ -806,6 +825,7 @@ class _GameScreenState extends State<GameScreen>
       return;
     }
 
+    _releaseMotion?.breakInterval();
     _qaSchedulerStats?.markLifecycle('nativeSilentResume');
     QaFrameRequestBinding.active?.stats.markLifecycle();
     if (QaClockEpochFlags.enabled) {
@@ -847,6 +867,17 @@ class _GameScreenState extends State<GameScreen>
   }
 
   void _onTick(Duration elapsed) {
+    final motion = _releaseMotion;
+    if (motion != null) {
+      // Observe existing active callbacks only. Never request another frame.
+      if (_isRunEnded || _isLifecyclePaused || _resumeGraceUntil != null ||
+          _showIntro || _motionTickerEnabled == false ||
+          widget.gameState.screenMode != ScreenMode.game) {
+        motion.breakInterval();
+      } else {
+        motion.observe(elapsed.inMicroseconds);
+      }
+    }
     final benchmark = widget.benchmarkSession;
     if (_benchmarkCompletionScheduled) return;
     if (benchmark != null && benchmark.isDisposed) {
@@ -1914,8 +1945,9 @@ class _GameScreenState extends State<GameScreen>
   }
 
   void _handleLongPress() {
-    if (!kDebugMode && !kEnableQaAutoTap) return;
+    if (!_debugReportEnabled) return;
     if (_showIntro) return;
+    _releaseMotion?.breakInterval();
     setState(() => _showHud = !_showHud);
     widget.onRequestDebug();
   }
@@ -2002,6 +2034,7 @@ class _GameScreenState extends State<GameScreen>
     _dangerPulseT = 0.0;
     _controller.clearDangerTelemetryForRevive();
 
+    _releaseMotion?.breakInterval();
     widget.engine.runLifecycle.revive();
     _syncQaRunEvidence();
 
@@ -2253,7 +2286,7 @@ class _GameScreenState extends State<GameScreen>
                   // The debug HUD is otherwise covered by the end overlay.
                   // Reuse its existing copy/share controls without resetting
                   // the finished Skyward run or changing Endless behavior.
-                  onDebugReport: (kDebugMode || kEnableQaAutoTap)
+                  onDebugReport: _debugReportEnabled
                       ? widget.onRequestDebug
                       : null,
                   onNext: _skywardRun!.isComplete &&
@@ -2321,8 +2354,7 @@ class _GameScreenState extends State<GameScreen>
                     ),
                   ),
                 ),
-              if ((!_isSkyward || !_isRunEnded) &&
-                  (kDebugMode || kEnableQaAutoTap))
+              if ((!_isSkyward || !_isRunEnded) && _debugReportEnabled)
                 Positioned(
                   top: 44,
                   left: 16,

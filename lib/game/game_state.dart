@@ -1,5 +1,6 @@
 import 'package:balloon_burst/debug/debug_log.dart';
 import 'package:balloon_burst/debug/frame_gap_stats.dart';
+import 'package:balloon_burst/debug/release_motion_stats.dart';
 import 'package:balloon_burst/debug/flutter_frame_timing_stats.dart';
 import 'package:balloon_burst/debug/game_update_timing_stats.dart';
 import 'package:balloon_burst/debug/frame_phase_slow_stats.dart';
@@ -112,6 +113,7 @@ class GameState {
 
   /// Present only in debug/internal QA builds. Never serialized.
   QaPaintCostStats? qaPaintCostStats;
+  ReleaseMotionStats? releaseMotionStats;
   FrameGapStats? qaFrameGapStats;
   FlutterFrameTimingStats? qaFlutterFrameTimingStats;
   GameUpdateTimingStats? qaGameUpdateTimingStats;
@@ -158,6 +160,7 @@ class GameState {
 
     perfHitchCount = 0;
     qaPaintCostStats?.reset();
+    releaseMotionStats?.reset();
     qaFrameGapStats?.reset();
     qaFlutterFrameTimingStats?.reset();
     qaGameUpdateTimingStats?.reset();
