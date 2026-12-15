@@ -66,6 +66,14 @@ sys.exit(int(os.environ.get('FIXTURE_FAIL', '0')))
         ]
         assert motion == expected, motion
         assert motion_meta == public_meta, motion_meta
+        aura, aura_meta = run("qa-release-motion-aura")
+        assert aura == [arg.replace("TJ45O_BUILD_VARIANT=qa-release-motion",
+                                   "TJ45O_BUILD_VARIANT=qa-release-motion-aura")
+                        for arg in expected] + ["--dart-define=TJ45B_GLOW_AURA_V2=true"], aura
+        assert aura_meta == motion_meta, aura_meta
+        _, aura_rollback = run("qa-release-motion-aura", "disabled")
+        assert KEY not in aura_rollback
+        run("qa-release-motion-aura", fail=True)
         _, rollback_meta = run("qa-release-motion", "disabled")
         assert KEY not in rollback_meta
         benchmark, benchmark_meta = run("qa-benchmark-texture")
@@ -75,7 +83,11 @@ sys.exit(int(os.environ.get('FIXTURE_FAIL', '0')))
         assert benchmark_meta["com.cube23.balloonburst.QaTextureView"] == "true"
         assert KEY not in benchmark_meta
         run("qa-release-motion", fail=True)
-    print("PASS: public/motion exact flag isolation, benchmark control, rollback and failure restoration")
+        legacy_aura, legacy_aura_meta = run("qa-aura-v2")
+        assert legacy_aura == public + ["--dart-define=ENABLE_QA_AUTOTAP=true",
+                                       "--dart-define=TJ45B_GLOW_AURA_V2=true"], legacy_aura
+        assert KEY not in legacy_aura_meta
+    print("PASS: public/motion exact flag isolation, aura-only delta, benchmark control, rollback and failure restoration")
 
 
 if __name__ == "__main__":

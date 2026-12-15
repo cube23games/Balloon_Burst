@@ -1,10 +1,13 @@
 import 'package:balloon_burst/game/qa_tight_aura_glow.dart';
+import 'package:balloon_burst/debug/auto_tap/auto_tap_controller.dart';
 import 'package:balloon_burst/game/qa_gradient_balloon_glow.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('V2 is disabled by default, leaving original V1 and public unaffected', () {
-    expect(QaTightAuraGlow.enabled, isFalse);
+  test('V2 requires an explicit opt-in within an authorized QA path', () {
+    const expected = bool.fromEnvironment('EXPECT_RELEASE_AURA');
+    expect(QaTightAuraGlow.enabled, expected);
+    expect(kEnableQaAutoTap, isFalse);
     expect(QaGradientBalloonGlow.enabled, isFalse);
     expect(QaGradientBalloonGlow.variant, 'originalBlur');
     expect(QaTightAuraGlow.variant, 'tightAuraV2');

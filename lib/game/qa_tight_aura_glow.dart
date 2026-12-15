@@ -2,13 +2,16 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:balloon_burst/debug/auto_tap/auto_tap_controller.dart';
+import 'package:balloon_burst/debug/release_motion_stats.dart';
 
 /// TJ-45B V2: tighter, more defined balloon aura. Internal QA ONLY.
 ///
 /// The original Gaussian renderer and the V1 gradient remain unchanged.
 /// The v2 experiment is not an approved production replacement.
 class QaTightAuraGlow {
-  static const bool enabled = kEnableQaAutoTap &&
+  // Either independent QA path requires the explicit V2 opt-in.
+  // Release-motion diagnostics do not imply auto-tap or V2 on their own.
+  static const bool enabled = (kEnableQaAutoTap || ReleaseMotionFlags.enabled) &&
       bool.fromEnvironment('TJ45B_GLOW_AURA_V2', defaultValue: false);
 
   static const String variant = 'tightAuraV2';
