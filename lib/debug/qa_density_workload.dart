@@ -1,0 +1,57 @@
+import 'dart:ui';
+
+import '../gameplay/balloon.dart';
+
+/// B20c: same IDs, artwork and translation at each equal-count comparison.
+/// Only center spacing changes. No game engine, random spawning or input.
+class QaDensityWorkload {
+  final int count;
+  final bool overlapping;
+  const QaDensityWorkload(this.count, {this.overlapping = false});
+
+  String get label => '${count}_${overlapping ? 'overlapping' : 'separated'}';
+  double get pitch => overlapping ? 12 : 52;
+
+  static const forward = <QaDensityWorkload>[
+    QaDensityWorkload(0),
+    QaDensityWorkload(1),
+    QaDensityWorkload(3),
+    QaDensityWorkload(3, overlapping: true),
+    QaDensityWorkload(6),
+    QaDensityWorkload(6, overlapping: true),
+    QaDensityWorkload(12),
+    QaDensityWorkload(12, overlapping: true),
+  ];
+
+  static List<QaDensityWorkload> get sequence =>
+      List.unmodifiable([...forward, ...forward.reversed]);
+
+  static const double speed = 120;
+  static const double amplitude = 48;
+  static const minimumSize = Size(220, 340);
+
+  /// Continuous triangular translation; identical in every workload.
+  /// The turn is intentional, not a dropped frame or wrap teleport.
+  static double translation(double seconds) {
+    const leg = 2 * amplitude / speed;
+    final t = seconds % (2 * leg);
+    return t <= leg ? -amplitude + speed * t
+        : amplitude - speed * (t - leg);
+  }
+
+  List<Balloon> balloons(Size size, double seconds) {
+    if (count == 0) return const [];
+    final columns = count == 1 ? 1 : 3;
+    final rows = (count + columns - 1) ~/ columns;
+    final dy = translation(seconds);
+    return List.generate(count, (i) {
+      final x = (i % columns - (columns - 1) / 2) * pitch;
+      final y = (i ~/ columns - (rows - 1) / 2) * pitch;
+      return Balloon(
+        id: 'density_balloon_$i',
+        y: size.height / 2 + y + dy,
+        xOffset: x * 2 / size.width,
+      );
+    }, growable: false);
+  }
+}

@@ -71,6 +71,11 @@ jobs:
       - name: Verify enabled benchmark session ownership
         run: flutter test --dart-define=TJ45O_BENCHMARK=true test/qa_benchmark_session_ownership_test.dart
 
+      - name: Verify density laboratory lifecycle and geometry
+        run: |
+          flutter test test/qa_density_workload_test.dart
+          flutter test --dart-define=TJ45O_BENCHMARK=true test/qa_density_workload_test.dart
+
       - name: Verify embedded benchmark provenance configurations
         shell: bash
         run: |
