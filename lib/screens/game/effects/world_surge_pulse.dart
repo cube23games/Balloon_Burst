@@ -177,6 +177,11 @@ class WorldSurgePulse {
     return elapsed != null && elapsed < duration.inMicroseconds;
   }
 
+  // True only while a native animation controller is actively ticking.
+  // isPulseActive also includes a completed controller's nonzero value.
+  bool get hasRunningVisualAnimation => _pulseCtrl.isAnimating ||
+      _shakeCtrl.isAnimating || _lightningCtrl.isAnimating;
+
   // --- Pulse ---
   bool get showNextWorldColor => _logicalNowMicros == null
       ? _invertColors

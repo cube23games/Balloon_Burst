@@ -40,6 +40,7 @@ import 'package:balloon_burst/screens/game/effects/world_surge_pulse.dart';
 import 'package:balloon_burst/screens/game/input/tap_handler.dart';
 import 'package:balloon_burst/screens/game/intro/carnival_intro_overlay.dart';
 import 'package:balloon_burst/screens/game/render/game_canvas.dart';
+import 'package:balloon_burst/screens/game/render/scene_repaint_gate.dart';
 import 'package:balloon_burst/screens/leaderboard_screen.dart';
 import 'package:balloon_burst/tj_engine/engine/run/models/run_event.dart';
 import 'package:balloon_burst/tj_engine/engine/run/models/run_state.dart';
@@ -164,6 +165,8 @@ class _GameScreenState extends State<GameScreen>
   final ReleaseMotionStats? _releaseMotion =
       ReleaseMotionFlags.enabled ? ReleaseMotionStats() : null;
   bool? _motionTickerEnabled;
+  final SceneRepaintGate? _sceneRepaint = ReleaseMotionFlags.sceneRepaintEnabled
+      ? SceneRepaintGate() : null;
   final FrameGapStats? _qaFrameGaps =
       _debugReportEnabled ? FrameGapStats() : null;
   final FlutterFrameTimingStats? _qaFlutterTimings =
@@ -1055,6 +1058,37 @@ class _GameScreenState extends State<GameScreen>
       );
     }
     if (_finishBoundedBenchmark()) return;
+    _renderGameplayTick();
+  }
+
+  // B20a deliberately starts with balloon-only ordinary Endless frames.
+  // Every other case retains the original full widget rebuild, including
+  // score snapshots, animated widget effects, Skyward and benchmark sessions.
+  bool get _scenePaintOnlyEligible =>
+      widget.benchmarkSession == null && !_isSkyward && !_showIntro &&
+      !_isRunEnded && !_isGameplayFrozenByLifecycle && !_showHud &&
+      _motionTickerEnabled != false &&
+      widget.gameState.screenMode == ScreenMode.game &&
+      !widget.gameState.autoTapEnabled &&
+      !_dangerMode && !_showShieldFlash && !_reviveFlashActive &&
+      !_reviveProtectionActive && !_surge.hasRunningVisualAnimation &&
+      !_surge.showNextWorldColor &&
+      _particles.isEmpty && _shockwaves.isEmpty && _missPopups.isEmpty &&
+      !widget.engine.juice.hasScoreBursts && _popShake == 0.0;
+
+  void _renderGameplayTick() {
+    final gate = _sceneRepaint;
+    if (gate != null) {
+      final painted = gate.tryPaintOnly(
+        eligible: _scenePaintOnlyEligible,
+        world: widget.spawner.currentWorld,
+        streak: widget.engine.runLifecycle.getSnapshot().streak,
+        wallet: widget.engine.wallet.balance,
+        muted: widget.engine.isMuted,
+      );
+      _releaseMotion?.recordSceneRoute(paintOnly: painted);
+      if (painted) return;
+    }
     setState(() {});
   }
 
@@ -1656,6 +1690,7 @@ class _GameScreenState extends State<GameScreen>
   void _handleTap(TapDownDetails details) {
     // Manual and legacy QA taps cannot alter a controlled benchmark workload.
     if (widget.benchmarkSession != null) return;
+    _sceneRepaint?.invalidate();
     _applyGameplayTap(details);
   }
 
@@ -1955,6 +1990,7 @@ class _GameScreenState extends State<GameScreen>
   void _replay() {
     // Benchmark replay must create a fresh session; never reuse a stopped clock.
     if (widget.benchmarkSession != null) return;
+    _sceneRepaint?.invalidate();
     _leadController.reset();
     _windController.reset();
     _ribbonController.reset();
@@ -2082,6 +2118,7 @@ class _GameScreenState extends State<GameScreen>
     _walletPulse.dispose();
     _surge.dispose();
     _ticker.dispose();
+    _sceneRepaint?.dispose();
     super.dispose();
   }
 
@@ -2176,6 +2213,13 @@ class _GameScreenState extends State<GameScreen>
 
           final currentWorld = widget.spawner.currentWorld;
           final nextWorld = currentWorld + 1;
+          _sceneRepaint?.recordBuild(
+            eligible: _scenePaintOnlyEligible,
+            world: currentWorld,
+            streak: widget.engine.runLifecycle.getSnapshot().streak,
+            wallet: widget.engine.wallet.balance,
+            muted: widget.engine.isMuted,
+          );
 
           final bgColor = _surge.showNextWorldColor
               ? _backgroundForWorld(nextWorld)
@@ -2238,6 +2282,7 @@ class _GameScreenState extends State<GameScreen>
                 pulseColor: _backgroundForWorld(nextWorld),
                 surge: _surge,
                 balloons: _balloons,
+                sceneRepaint: _sceneRepaint,
                 particles: _particles,
                 scoreBursts: widget.engine.juice.scoreBursts,
                 shockwaves: _shockwaves,

@@ -22,7 +22,8 @@ class BalloonPainter extends CustomPainter {
     this.currentWorld, {
     required this.streak,
     this.balloonArtwork = QaBenchmarkBalloonArtwork.control,
-  });
+    Listenable? repaint,
+  }) : super(repaint: repaint);
 
   static const double baseBalloonRadius = 17.5;
 

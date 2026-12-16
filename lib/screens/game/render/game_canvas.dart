@@ -25,6 +25,7 @@ class GameCanvas extends StatefulWidget {
 
   final WorldSurgePulse surge;
   final List<Balloon> balloons;
+  final Listenable? sceneRepaint;
   final List<PopParticle> particles;
   final List<ScoreBurst> scoreBursts;
   final List<PopShockwave> shockwaves;
@@ -54,6 +55,7 @@ class GameCanvas extends StatefulWidget {
     required this.pulseColor,
     required this.surge,
     required this.balloons,
+    this.sceneRepaint,
     required this.particles,
     required this.scoreBursts,
     required this.shockwaves,
@@ -648,6 +650,7 @@ class _GameCanvasState extends State<GameCanvas>
                         widget.gameState,
                         widget.currentWorld,
                         streak: widget.streak,
+                        repaint: widget.sceneRepaint,
                         balloonArtwork: widget.balloonArtwork,
                       ),
                     ),

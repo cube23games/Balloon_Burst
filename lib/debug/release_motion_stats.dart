@@ -2,6 +2,8 @@
 class ReleaseMotionFlags {
   static const bool enabled =
       bool.fromEnvironment('TJ45O_RELEASE_MOTION', defaultValue: false);
+  static const bool sceneRepaintEnabled = enabled &&
+      bool.fromEnvironment('TJ45O_SCENE_REPAINT', defaultValue: false);
   static const String commit = String.fromEnvironment('TJ45O_BUILD_COMMIT');
   static const String runId = String.fromEnvironment('TJ45O_BUILD_RUN_ID');
   static const String runNumber = String.fromEnvironment('TJ45O_BUILD_RUN_NUMBER');
@@ -25,6 +27,16 @@ class ReleaseMotionStats {
   final int Function() _nowUs;
   int? _previousEngine;
   int? _previousWall;
+  int scenePaintOnlyTicks = 0;
+  int sceneFullRebuildTicks = 0;
+  void recordSceneRoute({required bool paintOnly}) {
+    if (paintOnly) {
+      scenePaintOnlyTicks++;
+    } else {
+      sceneFullRebuildTicks++;
+    }
+  }
+
   int pairs = 0;
   int invalidPairs = 0;
   int wallOnly = 0;
@@ -88,6 +100,7 @@ class ReleaseMotionStats {
 
   void reset() {
     breakInterval();
+    scenePaintOnlyTicks = sceneFullRebuildTicks = 0;
     pairs = invalidPairs = wallOnly = engineOnly = both = neither = 0;
     wallAtMost16700 = wallOver16700To33333 = wallOver33333To50000 = wallOver50000 = 0;
     wallElapsedUs = worstWallUs = worstEngineUs = maxIntervalDifferenceUs = 0;
@@ -102,6 +115,9 @@ class ReleaseMotionStats {
     'releaseMotionCiRunNumber: ${ReleaseMotionFlags.runNumber}',
     'releaseMotionCiRunAttempt: ${ReleaseMotionFlags.runAttempt}',
     'releaseMotionBuildVariant: ${ReleaseMotionFlags.variant}',
+    'releaseMotionSceneRepaintEnabled: ${ReleaseMotionFlags.sceneRepaintEnabled}',
+    'releaseMotionScenePaintOnlyTicks: $scenePaintOnlyTicks',
+    'releaseMotionSceneFullRebuildTicks: $sceneFullRebuildTicks',
     'releaseMotionPairs: $pairs',
     'releaseMotionInvalidPairs: $invalidPairs',
     'releaseMotionHitchThresholdUs: $hitchUs',

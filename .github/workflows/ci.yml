@@ -58,7 +58,9 @@ jobs:
           python3 tools/tj45n_correlate.py --self-test
           flutter test --dart-define=TJ45O_PAINT_COST=true test/qa_paint_cost_stats_test.dart
           flutter pub get
-          flutter test test/skyward_world_one_test.dart test/skyward_ui_test.dart test/skyward_lead_test.dart test/endless_main_menu_test.dart test/skyward_wind_test.dart test/skyward_ribbon_test.dart test/skyward_mixed_hazards_test.dart test/skyward_leadstorm_test.dart test/skyward_carnival_gate_test.dart test/frame_gap_stats_test.dart test/flutter_frame_timing_stats_test.dart test/qa_gradient_balloon_glow_test.dart test/qa_tight_aura_glow_test.dart test/game_update_timing_stats_test.dart test/frame_phase_slow_stats_test.dart test/qa_android_window_frames_test.dart test/qa_ui_build_stats_test.dart test/qa_frame_scheduler_stats_test.dart test/qa_wall_clock_correlation_test.dart test/qa_frame_request_stats_test.dart test/qa_native_handoff_calibration_test.dart test/qa_clock_epoch_integrity_test.dart test/release_motion_stats_test.dart
+          flutter test test/skyward_world_one_test.dart test/skyward_ui_test.dart test/skyward_lead_test.dart test/endless_main_menu_test.dart test/skyward_wind_test.dart test/skyward_ribbon_test.dart test/skyward_mixed_hazards_test.dart test/skyward_leadstorm_test.dart test/skyward_carnival_gate_test.dart test/frame_gap_stats_test.dart test/flutter_frame_timing_stats_test.dart test/qa_gradient_balloon_glow_test.dart test/qa_tight_aura_glow_test.dart test/game_update_timing_stats_test.dart test/frame_phase_slow_stats_test.dart test/qa_android_window_frames_test.dart test/qa_ui_build_stats_test.dart test/qa_frame_scheduler_stats_test.dart test/qa_wall_clock_correlation_test.dart test/qa_frame_request_stats_test.dart test/qa_native_handoff_calibration_test.dart test/qa_clock_epoch_integrity_test.dart test/release_motion_stats_test.dart test/scene_repaint_gate_test.dart
+          flutter test --dart-define=TJ45O_RELEASE_MOTION=true --dart-define=TJ45O_SCENE_REPAINT=true test/scene_repaint_gate_test.dart
+          flutter test --dart-define=TJ45O_SCENE_REPAINT=true test/scene_repaint_gate_test.dart
           flutter test --dart-define=TJ45O_RELEASE_MOTION=true --dart-define=TJ45B_GLOW_AURA_V2=true --dart-define=EXPECT_RELEASE_AURA=true test/qa_tight_aura_glow_test.dart
           flutter test --dart-define=TJ45B_GLOW_AURA_V2=true test/qa_tight_aura_glow_test.dart
           flutter test --dart-define=TJ45O_RELEASE_MOTION=true test/qa_tight_aura_glow_test.dart
@@ -237,7 +239,7 @@ jobs:
           bash tools/build_apk_with_network_retry.sh qa-glow
           cp build/app/outputs/flutter-apk/app-release.apk artifacts/balloon-burst-internal-qa-glow-experiment.apk
 
-      - name: Build B18b release-motion aura challenger APK (NOT FOR RELEASE)
+      - name: Build B20a release-motion repaint challenger APK (NOT FOR RELEASE)
         if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         env:
           BB_SIGNING_STORE_PASSWORD: ${{ secrets.BB_SIGNING_STORE_PASSWORD }}
@@ -246,8 +248,8 @@ jobs:
         run: |
           flutter clean
           flutter pub get
-          bash tools/build_apk_with_network_retry.sh qa-release-motion-aura
-          cp build/app/outputs/flutter-apk/app-release.apk artifacts/balloon-burst-internal-qa-release-motion-aura.apk
+          bash tools/build_apk_with_network_retry.sh qa-release-motion-repaint
+          cp build/app/outputs/flutter-apk/app-release.apk artifacts/balloon-burst-internal-qa-release-motion-repaint.apk
 
       - name: Build frame-pacing diagnostics QA APK (NOT FOR RELEASE)
         if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
@@ -460,7 +462,7 @@ jobs:
           public="artifacts/balloon-burst-public-release.apk"
           qa="artifacts/balloon-burst-internal-qa.apk"
           glow="artifacts/balloon-burst-internal-qa-glow-experiment.apk"
-          aura="artifacts/balloon-burst-internal-qa-release-motion-aura.apk"
+          repaint="artifacts/balloon-burst-internal-qa-release-motion-repaint.apk"
           diag="artifacts/balloon-burst-internal-qa-frame-pacing.apk"
           phases="artifacts/balloon-burst-internal-qa-frame-phases.apk"
           androidp="artifacts/balloon-burst-internal-qa-android-presentation.apk"
@@ -478,7 +480,7 @@ jobs:
           public_cert="$(cert_sha "$public")"
           qa_cert="$(cert_sha "$qa")"
           glow_cert="$(cert_sha "$glow")"
-          aura_cert="$(cert_sha "$aura")"
+          repaint_cert="$(cert_sha "$repaint")"
           diag_cert="$(cert_sha "$diag")"
           phases_cert="$(cert_sha "$phases")"
           androidp_cert="$(cert_sha "$androidp")"
@@ -496,7 +498,7 @@ jobs:
           public_version="$(version_code "$public")"
           qa_version="$(version_code "$qa")"
           glow_version="$(version_code "$glow")"
-          aura_version="$(version_code "$aura")"
+          repaint_version="$(version_code "$repaint")"
           diag_version="$(version_code "$diag")"
           phases_version="$(version_code "$phases")"
           androidp_version="$(version_code "$androidp")"
@@ -512,14 +514,14 @@ jobs:
           benchmark_legacy_version="$(version_code "$benchmark_legacy")"
           benchmark_texture_version="$(version_code "$benchmark_texture")"
 
-          if [[ -z "$public_cert" || "$public_cert" != "$qa_cert" || "$public_cert" != "$glow_cert" || "$public_cert" != "$aura_cert" || "$public_cert" != "$diag_cert" || "$public_cert" != "$phases_cert" || "$public_cert" != "$androidp_cert" || "$public_cert" != "$uibuild_cert" || "$public_cert" != "$scheduler_cert" || "$public_cert" != "$wall_cert" || "$public_cert" != "$frame_request_cert" || "$public_cert" != "$native_handoff_cert" || "$public_cert" != "$clock_epoch_cert" || "$public_cert" != "$app_frame_cert" || "$public_cert" != "$release_motion_cert" || "$public_cert" != "$benchmark_cert" || "$public_cert" != "$benchmark_legacy_cert" || "$public_cert" != "$benchmark_texture_cert" ]]; then
+          if [[ -z "$public_cert" || "$public_cert" != "$qa_cert" || "$public_cert" != "$glow_cert" || "$public_cert" != "$repaint_cert" || "$public_cert" != "$diag_cert" || "$public_cert" != "$phases_cert" || "$public_cert" != "$androidp_cert" || "$public_cert" != "$uibuild_cert" || "$public_cert" != "$scheduler_cert" || "$public_cert" != "$wall_cert" || "$public_cert" != "$frame_request_cert" || "$public_cert" != "$native_handoff_cert" || "$public_cert" != "$clock_epoch_cert" || "$public_cert" != "$app_frame_cert" || "$public_cert" != "$release_motion_cert" || "$public_cert" != "$benchmark_cert" || "$public_cert" != "$benchmark_legacy_cert" || "$public_cert" != "$benchmark_texture_cert" ]]; then
             echo "::error::Public and QA signing certificates differ or are missing."
             exit 1
           fi
           if [[ "$public_version" != "$GITHUB_RUN_NUMBER" ||
                 "$qa_version" != "$GITHUB_RUN_NUMBER" ||
                 "$glow_version" != "$GITHUB_RUN_NUMBER" ||
-                "$aura_version" != "$GITHUB_RUN_NUMBER" ||
+                "$repaint_version" != "$GITHUB_RUN_NUMBER" ||
                 "$diag_version" != "$GITHUB_RUN_NUMBER" ||
                 "$phases_version" != "$GITHUB_RUN_NUMBER" ||
                 "$androidp_version" != "$GITHUB_RUN_NUMBER" ||
@@ -558,11 +560,11 @@ jobs:
             fi
             python3 tools/qa_render_surface_manifest.py verify "$surface_expected" "$RUNNER_TEMP/native-probe-manifest.txt"
             release_expected=disabled
-            if [[ "$BB_RELEASE_TEXTURE_POLICY" == enabled && ( "$apk" == "$public" || "$apk" == "$release_motion" || "$apk" == "$aura" ) ]]; then
+            if [[ "$BB_RELEASE_TEXTURE_POLICY" == enabled && ( "$apk" == "$public" || "$apk" == "$release_motion" || "$apk" == "$repaint" ) ]]; then
               release_expected=enabled
             fi
             python3 tools/qa_render_surface_manifest.py verify-release "$release_expected" "$RUNNER_TEMP/native-probe-manifest.txt"
-            if [[ "$apk" == "$release_motion" || "$apk" == "$aura" ]]; then
+            if [[ "$apk" == "$release_motion" || "$apk" == "$repaint" ]]; then
               python3 tools/qa_render_backend_manifest.py verify default "$RUNNER_TEMP/native-probe-manifest.txt"
             fi
           done
@@ -591,12 +593,12 @@ jobs:
           path: artifacts/balloon-burst-internal-qa-glow-experiment.apk
           if-no-files-found: error
 
-      - name: Upload B18b release-motion aura challenger APK (NOT FOR RELEASE)
+      - name: Upload B20a release-motion repaint challenger APK (NOT FOR RELEASE)
         if: env.BB_CI_PROFILE == 'full' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/upload-artifact@v4
         with:
-          name: balloon-burst-internal-qa-release-motion-aura-apk
-          path: artifacts/balloon-burst-internal-qa-release-motion-aura.apk
+          name: balloon-burst-internal-qa-release-motion-repaint-apk
+          path: artifacts/balloon-burst-internal-qa-release-motion-repaint.apk
           if-no-files-found: error
 
       - name: Upload frame-pacing diagnostics QA APK (NOT FOR RELEASE)

@@ -71,6 +71,14 @@ sys.exit(int(os.environ.get('FIXTURE_FAIL', '0')))
                                    "TJ45O_BUILD_VARIANT=qa-release-motion-aura")
                         for arg in expected] + ["--dart-define=TJ45B_GLOW_AURA_V2=true"], aura
         assert aura_meta == motion_meta, aura_meta
+        repaint, repaint_meta = run("qa-release-motion-repaint")
+        assert repaint == [arg.replace("TJ45O_BUILD_VARIANT=qa-release-motion",
+                                       "TJ45O_BUILD_VARIANT=qa-release-motion-repaint")
+                           for arg in expected] + ["--dart-define=TJ45O_SCENE_REPAINT=true"], repaint
+        assert repaint_meta == motion_meta
+        _, repaint_rollback = run("qa-release-motion-repaint", "disabled")
+        assert KEY not in repaint_rollback
+        run("qa-release-motion-repaint", fail=True)
         _, aura_rollback = run("qa-release-motion-aura", "disabled")
         assert KEY not in aura_rollback
         run("qa-release-motion-aura", fail=True)
@@ -87,7 +95,7 @@ sys.exit(int(os.environ.get('FIXTURE_FAIL', '0')))
         assert legacy_aura == public + ["--dart-define=ENABLE_QA_AUTOTAP=true",
                                        "--dart-define=TJ45B_GLOW_AURA_V2=true"], legacy_aura
         assert KEY not in legacy_aura_meta
-    print("PASS: public/motion exact flag isolation, aura-only delta, benchmark control, rollback and failure restoration")
+    print("PASS: public/motion exact flag isolation, aura-only and repaint-only deltas, benchmark control, rollback and failure restoration")
 
 
 if __name__ == "__main__":
