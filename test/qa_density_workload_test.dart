@@ -107,4 +107,120 @@ void main() {
     await tester.pump(const Duration(seconds: 20));
     expect(tester.takeException(), isNull);
   });
+
+  test('architecture sequence balances all four workloads and three paths', () {
+    final phases = QaDensityArchitecturePhase.sequence;
+    expect(phases.length, 24);
+    String identity(QaDensityArchitecturePhase p) =>
+        '${p.workload.label}/${p.path.name}';
+    final forward = phases.take(12).map(identity).toList();
+    expect(forward.toSet().length, 12);
+    expect(phases.skip(12).map(identity), forward.reversed);
+    for (final workload in ['0_separated', '1_separated', '6_separated',
+        '6_overlapping']) {
+      expect(phases.where((p) => p.workload.label == workload).length, 6);
+      for (final path in QaDensityRenderPath.values) {
+        expect(phases.where((p) => p.workload.label == workload &&
+            p.path == path).length, 2);
+      }
+    }
+  });
+
+  testWidgets('architecture suite uses actual distinct paint routes and releases screen flag',
+      (tester) async {
+    const channel = MethodChannel('com.cube23.balloonburst/lifecycle');
+    final awakeCalls = <bool>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'setQaLabKeepScreenOn') {
+        awakeCalls.add(call.arguments as bool);
+        return true;
+      }
+      return {'observedSurface': 'textureView'};
+    });
+    await tester.pumpWidget(MaterialApp(home: QaBalloonDensityLab(
+        architecture: true, onReturn: () {})));
+    await tester.pumpAndSettle();
+    if (!QaBenchmarkFlags.enabled) {
+      expect(find.byKey(const ValueKey('qa-density-start')), findsNothing);
+      expect(awakeCalls, isEmpty);
+    } else {
+      await tester.tap(find.byKey(const ValueKey('qa-density-start')));
+      await tester.pump();
+      await tester.pump();
+      expect(awakeCalls, [true]);
+      expect(find.byKey(const ValueKey('qa-density-active')), findsOneWidget);
+      for (var i = 0; i < 24; i++) {
+        await tester.pump(QaBalloonDensityLab.warmup);
+        await tester.pump(const Duration(milliseconds: 17));
+        await tester.pump(const Duration(milliseconds: 17));
+        await tester.pump(QaBalloonDensityLab.duration);
+        await tester.pump(QaBalloonDensityLab.drain);
+      }
+      await tester.pump();
+      await tester.pump();
+      final report = tester.widget<SelectableText>(
+          find.byKey(const ValueKey('qa-density-report-json')));
+      final json = jsonDecode(report.data!) as Map<String, dynamic>;
+      expect(json['reportType'], 'balloonRepaintArchitectureLab');
+      expect(json['captureReason'], 'complete');
+      expect(json['recordedPhases'], 24);
+      expect(json['screenAwakeConfirmedAtStart'], true);
+      final phases = json['phases'] as List<dynamic>;
+      final plan = QaDensityArchitecturePhase.sequence;
+      for (var i = 0; i < phases.length; i++) {
+        final phase = phases[i] as Map<String, dynamic>;
+        expect(phase['workload'], plan[i].workload.label);
+        expect(phase['renderPath'], plan[i].path.name);
+        // Nonempty scenes avoid relying on whether a zero-object layer
+        // produces raster work in the fake-clock environment.
+        if (plan[i].workload.count == 0) continue;
+        switch (plan[i].path) {
+          case QaDensityRenderPath.rebuild:
+            expect(phase['measuredSceneBuilds'], greaterThan(0));
+            expect(phase['measuredArtworkPaints'], greaterThan(0));
+            expect(phase['measuredTransformBuilds'], 0);
+            break;
+          case QaDensityRenderPath.painterSignal:
+            expect(phase['measuredSceneBuilds'], 0);
+            expect(phase['measuredArtworkPaints'], greaterThan(0));
+            expect(phase['measuredTransformBuilds'], 0);
+            break;
+          case QaDensityRenderPath.retainedTransform:
+            expect(phase['measuredSceneBuilds'], 0);
+            expect(phase['measuredArtworkPaints'], 0);
+            expect(phase['measuredTransformBuilds'], greaterThan(0));
+            break;
+        }
+      }
+      expect(awakeCalls, [true, false]);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+  });
+
+  testWidgets('architecture cancellation releases QA screen-awake request', (tester) async {
+    if (!QaBenchmarkFlags.enabled) return;
+    const channel = MethodChannel('com.cube23.balloonburst/lifecycle');
+    final awakeCalls = <bool>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'setQaLabKeepScreenOn') {
+        awakeCalls.add(call.arguments as bool);
+        return true;
+      }
+      return {'observedSurface': 'textureView'};
+    });
+    await tester.pumpWidget(MaterialApp(home: QaBalloonDensityLab(
+        architecture: true, onReturn: () {})));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('qa-density-start')));
+    await tester.pump();
+    await tester.pump();
+    expect(awakeCalls, [true]);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 20));
+    expect(awakeCalls, [true, false]);
+    expect(tester.takeException(), isNull);
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+  });
+
 }

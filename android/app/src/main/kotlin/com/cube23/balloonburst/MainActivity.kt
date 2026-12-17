@@ -18,6 +18,7 @@ import io.flutter.embedding.android.FlutterTextureView
 import io.flutter.embedding.android.RenderMode
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.Executor
@@ -29,6 +30,7 @@ class MainActivity : FlutterActivity() {
     private var qaWindowProbe: QaWindowFrameMetrics? = null
     private var lifecycleChannel: MethodChannel? = null
     private var sentPaused = false
+    private var qaLabOwnsKeepScreenOn = false
     private var nativeGraphicsResult: MethodChannel.Result? = null
     private val nativeGraphicsRequest = 4512
     // TJ-45N: QA trace markers only; no per-frame listeners or new scheduling.
@@ -99,6 +101,29 @@ class MainActivity : FlutterActivity() {
         )
     }
 
+    // QA TextureView lab only; never change the system timeout preference.
+    // If another owner already set this window flag, leave it untouched.
+    private fun releaseQaLabScreenAwake() {
+        if (qaLabOwnsKeepScreenOn) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            qaLabOwnsKeepScreenOn = false
+        }
+    }
+
+    private fun setQaLabScreenAwake(enabled: Boolean): Boolean {
+        if (!enabled) {
+            releaseQaLabScreenAwake()
+            return true
+        }
+        if (!qaTextureRequested() || !hasWindowFocus() || isFinishing || isDestroyed) return false
+        val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        if ((window.attributes.flags and flag) == 0) {
+            window.addFlags(flag)
+            qaLabOwnsKeepScreenOn = true
+        }
+        return (window.attributes.flags and flag) != 0
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
@@ -111,6 +136,7 @@ class MainActivity : FlutterActivity() {
             when (call.method) {
                 "getDeviceDiagnostics" -> result.success(buildDeviceDiagnostics())
                 "getQaRenderSurface" -> result.success(qaRenderSurfaceSnapshot())
+                "setQaLabKeepScreenOn" -> result.success(setQaLabScreenAwake(call.arguments == true))
                 "launchQaNativeGraphics" -> {
                     // The component is absent from every non-benchmark APK.
                     // A Dart flag or an externally supplied Intent is not a gate.
@@ -238,6 +264,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        releaseQaLabScreenAwake()
         nativeGraphicsResult?.error("qa-detached", "Flutter engine detached", null)
         nativeGraphicsResult = null
         qaWindowProbe?.stop()
@@ -266,6 +293,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onPause() {
+        releaseQaLabScreenAwake()
         super.onPause()
         sendNativeDebug("onPause")
         cancelFocusPause()

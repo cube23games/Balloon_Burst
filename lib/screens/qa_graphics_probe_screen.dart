@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' show FrameTiming;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -111,6 +112,7 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
   bool _closing = false;
   bool _nativeLaunching = false;
   bool _densityOpen = false;
+  bool _architectureOpen = false;
   int? _firstFrameUs;
   double _position = 0;
   Map<String, Object?>? _displayStart;
@@ -165,13 +167,16 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
     }
   }
 
-  void _openDensity() {
+  void _openDensity({bool architecture = false}) {
     if (!QaBenchmarkFlags.enabled || _started || _closing || _nativeLaunching ||
         ModalRoute.of(context)?.isCurrent != true ||
         ModalRoute.of(context)?.animation?.status != AnimationStatus.completed) {
       return;
     }
-    setState(() => _densityOpen = true);
+    setState(() {
+      _densityOpen = true;
+      _architectureOpen = architecture;
+    });
   }
 
   void _start() {
@@ -330,6 +335,7 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
       );
     }
     if (_densityOpen) return QaBalloonDensityLab(
+        architecture: _architectureOpen,
         onReturn: () => setState(() => _densityOpen = false));
     final json = _reportJson;
     return PopScope(
@@ -407,8 +413,14 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
                       ),
                       ElevatedButton(
                         key: const ValueKey('qa-density-open'),
-                        onPressed: _nativeLaunching ? null : _openDensity,
+                        onPressed: _nativeLaunching ? null : () => _openDensity(),
                         child: const Text('OPEN BALLOON DENSITY LAB'),
+                      ),
+                      ElevatedButton(
+                        key: const ValueKey('qa-architecture-open'),
+                        onPressed: _nativeLaunching ? null :
+                            () => _openDensity(architecture: true),
+                        child: const Text('OPEN REPAINT ARCHITECTURE LAB'),
                       ),
                       ElevatedButton(
                         key: const ValueKey('qa-native-graphics-start'),
@@ -441,11 +453,13 @@ class _CirclePainter extends CustomPainter {
 
 /// Automatic density/overlap suite embedded in the already isolated graphics
 /// route. No nested route, gameplay, storage, audio or shared debug log.
-/// Every workload requests the same continuous rebuild/paint pipeline.
+/// B20c uses rebuild only; B20d compares three render paths with the same clock.
 /// Warmup and receipt drain are excluded from measured callback intervals.
 class QaBalloonDensityLab extends StatefulWidget {
-  const QaBalloonDensityLab({super.key, required this.onReturn});
+  const QaBalloonDensityLab({super.key, required this.onReturn,
+      this.architecture = false});
   final VoidCallback onReturn;
+  final bool architecture;
 
   static const warmup = Duration(seconds: 2);
   static const duration = Duration(seconds: 10);
@@ -457,7 +471,45 @@ class QaBalloonDensityLab extends StatefulWidget {
 
 class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
     with WidgetsBindingObserver {
-  final _sequence = QaDensityWorkload.sequence;
+  late final _sequence = widget.architecture
+      ? QaDensityArchitecturePhase.sequence
+      : QaDensityWorkload.sequence.map((w) =>
+          QaDensityArchitecturePhase(w, QaDensityRenderPath.rebuild)).toList();
+  final _motion = ValueNotifier<double>(0);
+  bool _arming = false;
+  bool _armingCancelled = false;
+  bool _screenAwakeRequested = false;
+  bool _screenAwakeConfirmed = false;
+  int _sceneBuilds = 0;
+  int _artworkPaints = 0;
+  int _transformBuilds = 0;
+
+  void _recordArtworkPaint() {
+    if (_measuring) _artworkPaints++;
+  }
+
+  void _recordTransformBuild() {
+    if (_measuring) _transformBuilds++;
+  }
+
+  static const _labChannel =
+      MethodChannel('com.cube23.balloonburst/lifecycle');
+
+  Future<bool> _keepScreenAwake(bool enabled) async {
+    try {
+      return await _labChannel.invokeMethod<bool>(
+          'setQaLabKeepScreenOn', enabled).timeout(const Duration(seconds: 2))
+          == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _releaseScreenAwake() {
+    if (!_screenAwakeRequested) return;
+    _screenAwakeRequested = false;
+    unawaited(_keepScreenAwake(false));
+  }
   final _results = <Map<String, Object?>>[];
   final _gameState = GameState(debugLog: DebugLog.isolated())
     ..framesSinceStart = 90;
@@ -498,8 +550,8 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
     };
   }
 
-  void _start() {
-    if (!QaBenchmarkFlags.enabled || _running || _finishing || _disposed ||
+  Future<void> _start() async {
+    if (_arming || !QaBenchmarkFlags.enabled || _running || _finishing || _disposed ||
         _report != null || ModalRoute.of(context)?.isCurrent != true ||
         ModalRoute.of(context)?.animation?.status != AnimationStatus.completed) {
       return;
@@ -513,6 +565,30 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
         const SnackBar(content: Text('Viewport too small for density lab')));
       return;
     }
+    if (widget.architecture) {
+      setState(() {
+        _arming = true;
+        _armingCancelled = false;
+      });
+      _screenAwakeRequested = true;
+      final awake = await _keepScreenAwake(true);
+      // Disposal/interruption releases the request in channel order. Do not
+      // send a second late release that could affect a newly opened lab.
+      if (!mounted || _disposed) return;
+      _arming = false;
+      if (_armingCancelled) {
+        setState(() {});
+        return;
+      }
+      _screenAwakeConfirmed = awake;
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      if (lifecycle != null && lifecycle != AppLifecycleState.resumed ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        _releaseScreenAwake();
+        setState(() {});
+        return;
+      }
+    }
     _displayStart = _display();
     _running = true;
     _beginPhase();
@@ -525,6 +601,8 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
     _wall.reset();
     _originUs = null;
     _seconds = 0;
+    _motion.value = 0;
+    _sceneBuilds = _artworkPaints = _transformBuilds = 0;
     _collect = false;
     _measuring = false;
     _draining = false;
@@ -558,7 +636,12 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
       _evidence!.observe(stamp,
           scheduler.platformDispatcher.frameData.frameNumber);
     }
-    setState(() => _seconds = (stamp - _originUs!) / 1e6);
+    final seconds = (stamp - _originUs!) / 1e6;
+    if (_sequence[_index].path == QaDensityRenderPath.rebuild) {
+      setState(() => _seconds = seconds);
+    } else {
+      _motion.value = seconds;
+    }
     _schedule();
   }
 
@@ -611,13 +694,20 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
     final paired = _paired!;
     evidence.ownership.freeze();
     _removeListener();
-    final workload = _sequence[_index];
+    final phase = _sequence[_index];
+    final workload = phase.workload;
     _results.add({
       'sequenceIndex': _index,
       'workload': workload.label,
       'balloonCount': workload.count,
       'overlapping': workload.overlapping,
       'centerPitchLogicalPx': workload.pitch,
+      if (widget.architecture) ...{
+        'renderPath': phase.path.name,
+        'measuredSceneBuilds': _sceneBuilds,
+        'measuredArtworkPaints': _artworkPaints,
+        'measuredTransformBuilds': _transformBuilds,
+      },
       'captureReason': reason,
       'wallElapsedMicros': _wall.elapsedMicroseconds,
       'pairedCallbackIntervals': {
@@ -654,6 +744,7 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
   Future<void> _finish(String reason) async {
     _running = false;
     _finishing = true;
+    _releaseScreenAwake();
     _cancelRequests();
     _removeListener();
     final displayEnd = _display();
@@ -667,7 +758,8 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
     if (!mounted || _disposed) return;
     final json = const JsonEncoder.withIndent('  ').convert({
       'schemaVersion': 1,
-      'reportType': 'balloonDensityOverlapLab',
+      'reportType': widget.architecture
+          ? 'balloonRepaintArchitectureLab' : 'balloonDensityOverlapLab',
       'captureReason': reason,
       'plannedPhases': _sequence.length,
       'recordedPhases': _results.length,
@@ -679,7 +771,14 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
       'motion': 'shared vertical triangular translation',
       'speedLogicalPxPerSecond': QaDensityWorkload.speed,
       'amplitudeLogicalPx': QaDensityWorkload.amplitude,
-      'renderPath': 'continuous widget rebuild and repaint in every phase',
+      'renderPath': widget.architecture
+          ? 'per-phase rebuild, painterSignal or retainedTransform'
+          : 'continuous widget rebuild and repaint in every phase',
+      if (widget.architecture) ...{
+        'screenAwakeConfirmedAtStart': _screenAwakeConfirmed,
+        'retainedArtworkScope': 'fixed group in RepaintBoundary; transform-only updates, static danger strip; raster cache not guaranteed',
+        'visualCaveat': 'fractional translation may differ from per-frame highlight rounding',
+      },
       'displayStart': _displayStart,
       'displayEnd': displayEnd,
       'requestedRenderSurface': QaBenchmarkFlags.requestedRenderSurface,
@@ -700,19 +799,34 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed) _interrupt('lifecycleInterrupted');
+    if (state != AppLifecycleState.resumed) {
+      _cancelArming();
+      _interrupt('lifecycleInterrupted');
+    }
+  }
+
+  void _cancelArming() {
+    if (!_arming) return;
+    _armingCancelled = true;
+    _releaseScreenAwake();
   }
 
   @override
-  void didChangeMetrics() => _interrupt('displayMetricsChanged');
+  void didChangeMetrics() {
+    _cancelArming();
+    _interrupt('displayMetricsChanged');
+  }
 
   @override
   void dispose() {
     _disposed = true;
+    _arming = false;
     _running = false;
+    _releaseScreenAwake();
     _cancelRequests();
     _evidence?.ownership.freeze();
     _removeListener();
+    _motion.dispose();
     if (QaBenchmarkFlags.enabled) {
       WidgetsBinding.instance.removeObserver(this);
     }
@@ -730,7 +844,8 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
     final report = _report;
     if (report != null) {
       return Scaffold(
-        appBar: AppBar(title: const Text('BALLOON DENSITY REPORT')),
+        appBar: AppBar(title: Text(widget.architecture
+            ? 'REPAINT ARCHITECTURE REPORT' : 'BALLOON DENSITY REPORT')),
         body: SafeArea(child: Column(children: [
           Expanded(child: SingleChildScrollView(
             padding: const EdgeInsets.all(12),
@@ -756,23 +871,41 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
     }
     if (_running || _finishing) {
       final index = _index.clamp(0, _sequence.length - 1).toInt();
+      final phase = _sequence[index];
+      if (_measuring) _sceneBuilds++;
       return ColoredBox(
         key: const ValueKey('qa-density-active'),
         color: const Color(0xFF102238),
-        child: RepaintBoundary(child: CustomPaint(
-          isComplex: true,
-          willChange: true,
-          painter: _DensityPainter(_sequence[index], _seconds, _gameState),
-          child: const SizedBox.expand(),
-        )),
+        child: KeyedSubtree(
+          key: ValueKey(index),
+          child: phase.path == QaDensityRenderPath.retainedTransform
+              ? QaRetainedDensityScene(
+                  workload: phase.workload, motion: _motion,
+                  gameState: _gameState, onArtworkPaint: _recordArtworkPaint,
+                  onTransformBuild: _recordTransformBuild)
+              : RepaintBoundary(child: CustomPaint(
+                  isComplex: true,
+                  willChange: true,
+                  painter: _DensityPainter(phase.workload, _seconds, _gameState,
+                      motion: phase.path == QaDensityRenderPath.painterSignal
+                          ? _motion : null,
+                      onPaint: _recordArtworkPaint),
+                  child: const SizedBox.expand(),
+                )),
+        ),
       );
     }
     return Scaffold(
-      appBar: AppBar(title: const Text('BALLOON DENSITY LAB')),
+      appBar: AppBar(title: Text(widget.architecture
+          ? 'REPAINT ARCHITECTURE LAB' : 'BALLOON DENSITY LAB')),
       body: SafeArea(child: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          const Text('16 automatic phases: 0, 1, 3, 6 and 12 balloons; '
+          if (widget.architecture)
+            const Text('24 automatic phases: empty, one, six separated and six grouped; '
+                'rebuild, direct painter signal and retained transform, then reverse. '
+                '2s warmup, 10s measurement, 1.5s drain. Keep foreground; no taps.')
+          else const Text('16 automatic phases: 0, 1, 3, 6 and 12 balloons; '
               'separated and overlapping, followed by reverse order. '
               'Each phase warms up for 2 seconds, measures 10 seconds, '
               'then drains late timings for 1.5 seconds. No taps needed. '
@@ -780,8 +913,9 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
           const SizedBox(height: 16),
           ElevatedButton(
             key: const ValueKey('qa-density-start'),
-            onPressed: _start,
-            child: const Text('START AUTOMATIC DENSITY LAB'),
+            onPressed: _arming ? null : _start,
+            child: Text(widget.architecture
+                ? 'START AUTOMATIC ARCHITECTURE LAB' : 'START AUTOMATIC DENSITY LAB'),
           ),
           TextButton(onPressed: widget.onReturn,
               child: const Text('RETURN TO GRAPHICS PROBE')),
@@ -795,16 +929,86 @@ class _DensityPainter extends CustomPainter {
   final QaDensityWorkload workload;
   final double seconds;
   final GameState gameState;
-  const _DensityPainter(this.workload, this.seconds, this.gameState);
+  final ValueListenable<double>? motion;
+  final VoidCallback? onPaint;
+  _DensityPainter(this.workload, this.seconds, this.gameState,
+      {this.motion, this.onPaint}) : super(repaint: motion);
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
     // Actual production artwork; no streak glow or special QA painter mode.
-    BalloonPainter(workload.balloons(size, seconds), gameState, 1,
+    onPaint?.call();
+    BalloonPainter(workload.balloons(size, motion?.value ?? seconds), gameState, 1,
         streak: 0).paint(canvas, size);
   }
 
   @override
   bool shouldRepaint(covariant _DensityPainter oldDelegate) => true;
+}
+
+
+/// Retains the *group* artwork, not one image per balloon. The same
+/// production painter is used at t=0; the common danger strip is separately
+/// painted in place. No raster-cache hit or physical presentation is assumed.
+class QaRetainedDensityScene extends StatelessWidget {
+  const QaRetainedDensityScene({super.key, required this.workload,
+      required this.motion, required this.gameState, required this.onArtworkPaint,
+      required this.onTransformBuild});
+  final QaDensityWorkload workload;
+  final ValueListenable<double> motion;
+  final GameState gameState;
+  final VoidCallback onArtworkPaint;
+  final VoidCallback onTransformBuild;
+
+  @override
+  Widget build(BuildContext context) => ClipRect(child: Stack(
+    fit: StackFit.expand,
+    children: [
+      RepaintBoundary(child: CustomPaint(
+        painter: BalloonPainter(const [], gameState, 1, streak: 0),
+      )),
+      ValueListenableBuilder<double>(
+        valueListenable: motion,
+        child: RepaintBoundary(child: CustomPaint(
+          isComplex: true,
+          willChange: false,
+          painter: _RetainedDensityPainter(workload, gameState, onArtworkPaint),
+          child: const SizedBox.expand(),
+        )),
+        builder: (_, seconds, artwork) {
+          onTransformBuild();
+          return Transform.translate(
+            offset: Offset(0, QaDensityWorkload.translation(seconds) -
+                QaDensityWorkload.translation(0)),
+            child: artwork,
+          );
+        },
+      ),
+    ],
+  ));
+}
+
+class _RetainedDensityPainter extends CustomPainter {
+  final QaDensityWorkload workload;
+  final GameState gameState;
+  final VoidCallback onPaint;
+  const _RetainedDensityPainter(this.workload, this.gameState, this.onPaint);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    onPaint();
+    canvas.save();
+    // Six-balloon geometry at the minimum supported viewport never enters
+    // the bottom 40px strip, even with knots/strings and full travel.
+    canvas.clipRect(Rect.fromLTWH(0, 0, size.width, size.height - 40));
+    BalloonPainter(workload.balloons(size, 0), gameState, 1,
+        streak: 0).paint(canvas, size);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _RetainedDensityPainter oldDelegate) =>
+      oldDelegate.workload != workload || oldDelegate.gameState != gameState;
 }

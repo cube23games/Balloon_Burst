@@ -55,3 +55,27 @@ class QaDensityWorkload {
     }, growable: false);
   }
 }
+
+
+/// B20d compares the same callback source and geometry through three
+/// rendering paths. Reverse order balances first/last exposure.
+enum QaDensityRenderPath { rebuild, painterSignal, retainedTransform }
+
+class QaDensityArchitecturePhase {
+  final QaDensityWorkload workload;
+  final QaDensityRenderPath path;
+  const QaDensityArchitecturePhase(this.workload, this.path);
+
+  static List<QaDensityArchitecturePhase> get sequence {
+    const workloads = [
+      QaDensityWorkload(0), QaDensityWorkload(1),
+      QaDensityWorkload(6), QaDensityWorkload(6, overlapping: true),
+    ];
+    final forward = <QaDensityArchitecturePhase>[
+      for (final workload in workloads)
+        for (final path in QaDensityRenderPath.values)
+          QaDensityArchitecturePhase(workload, path),
+    ];
+    return List.unmodifiable([...forward, ...forward.reversed]);
+  }
+}
