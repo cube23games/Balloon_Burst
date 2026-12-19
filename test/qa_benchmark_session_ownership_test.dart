@@ -1947,6 +1947,74 @@ void main() {
       await expectStorageUnchanged();
     });
 
+    testWidgets('presentation trace marks only measurement boundaries', (tester) async {
+      const channel = MethodChannel('com.cube23.balloonburst/lifecycle');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final marks = <Map<String, Object?>>[];
+      final awake = <bool>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'setQaLabKeepScreenOn') {
+          awake.add(call.arguments as bool);
+          return true;
+        }
+        if (call.method == 'getQaRenderSurface') {
+          return <String, Object>{'observedSurface': 'textureView'};
+        }
+        if (call.method == 'traceQaParityBoundary') {
+          final args = Map<String, Object?>.from(call.arguments as Map);
+          marks.add(args);
+          return <String, Object>{
+            'status': 'disabled',
+            'name': 'TJ45B20h_flutter_${args['token']}_${args['boundary']}',
+          };
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final navigator = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(routeHost(navigator));
+      navigator.currentState!.push<void>(MaterialPageRoute<void>(
+          builder: (_) => const QaGraphicsProbeScreen()));
+      await tester.pumpAndSettle();
+      final start = find.byKey(const ValueKey('qa-parity-trace'));
+      // Scroll explicitly so lazy ListView construction is not an assumption.
+      await tester.scrollUntilVisible(start, 150);
+      await tester.tap(start);
+      await tester.pump();
+      await tester.pump();
+      expect(marks, isEmpty);
+      await tester.pump(const Duration(seconds: 1));
+      expect(marks, isEmpty);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(marks.map((m) => m['boundary']), ['start']);
+      await tester.pump(const Duration(seconds: 10));
+      expect(marks.length, 1);
+      await tester.pump(const Duration(seconds: 11));
+      await tester.pump(QaGraphicsProbeScreen.drain);
+      await tester.pump();
+      await tester.pump();
+      expect(marks.map((m) => m['boundary']), ['start', 'stop']);
+      expect(marks.first['token'], marks.last['token']);
+      final report = find.byKey(const ValueKey('qa-graphics-report-json'));
+      final json = jsonDecode(tester.widget<SelectableText>(report).data!)
+          as Map<String, dynamic>;
+      expect(json['captureReason'], 'durationReached');
+      expect(json['reportType'], 'cadencePresentationTraceLab');
+      expect(json['requestedDurationMilliseconds'], 20000);
+      expect(json['traceRunToken'], marks.first['token']);
+      expect(json['traceStart']['status'], 'disabled');
+      expect(json['traceStop']['status'], 'disabled');
+      expect(json['traceStart']['roundTripUs'], isA<int>());
+      expect(json['physicalPresentationVerified'], false);
+      expect(json['evidence']['frameOwnership']['registeredFrames'], 0);
+      expect(awake, [true, false]);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
+
     testWidgets('native graphics launch is single-flight and does not start Flutter probe',
         (tester) async {
       const channel = MethodChannel('com.cube23.balloonburst/lifecycle');

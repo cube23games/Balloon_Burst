@@ -137,6 +137,19 @@ class MainActivity : FlutterActivity() {
             when (call.method) {
                 "getDeviceDiagnostics" -> result.success(buildDeviceDiagnostics())
                 "getQaRenderSurface" -> result.success(qaRenderSurfaceSnapshot())
+                // B20h: bounded, QA-only trace receipt. No frame scheduling.
+                "traceQaParityBoundary" -> {
+                    val args = call.arguments as? Map<*, *>
+                    val token = args?.get("token") as? String
+                    val boundary = args?.get("boundary") as? String
+                    if (!qaTextureRequested() || token == null ||
+                        !token.matches(Regex("[0-9]{1,20}")) ||
+                        (boundary != "start" && boundary != "stop")) {
+                        result.success(mapOf("status" to "rejected"))
+                    } else {
+                        result.success(QaParityTraceBoundary.capture("flutter", token, boundary ?: error("missing boundary")))
+                    }
+                }
                 "setQaLabKeepScreenOn" -> result.success(setQaLabScreenAwake(call.arguments == true))
                 // Packaged TextureView QA only. A session token prevents a
                 // delayed shutdown from touching a subsequent lab.

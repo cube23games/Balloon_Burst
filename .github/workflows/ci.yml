@@ -56,6 +56,7 @@ jobs:
           rm -rf "$policy_classes"
           python3 tools/qa_native_probe_manifest.py self-test
           python3 tools/tj45n_correlate.py --self-test
+          python3 tools/tj45b20h_correlate.py --self-test
           flutter test --dart-define=TJ45O_PAINT_COST=true test/qa_paint_cost_stats_test.dart
           flutter pub get
           flutter test test/skyward_world_one_test.dart test/skyward_ui_test.dart test/skyward_lead_test.dart test/endless_main_menu_test.dart test/skyward_wind_test.dart test/skyward_ribbon_test.dart test/skyward_mixed_hazards_test.dart test/skyward_leadstorm_test.dart test/skyward_carnival_gate_test.dart test/frame_gap_stats_test.dart test/flutter_frame_timing_stats_test.dart test/qa_gradient_balloon_glow_test.dart test/qa_tight_aura_glow_test.dart test/game_update_timing_stats_test.dart test/frame_phase_slow_stats_test.dart test/qa_android_window_frames_test.dart test/qa_ui_build_stats_test.dart test/qa_frame_scheduler_stats_test.dart test/qa_wall_clock_correlation_test.dart test/qa_frame_request_stats_test.dart test/qa_native_handoff_calibration_test.dart test/qa_clock_epoch_integrity_test.dart test/release_motion_stats_test.dart test/scene_repaint_gate_test.dart

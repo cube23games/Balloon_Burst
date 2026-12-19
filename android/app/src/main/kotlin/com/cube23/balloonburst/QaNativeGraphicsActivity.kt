@@ -15,6 +15,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.BatteryManager
 import android.os.Trace
+import android.os.SystemClock
 import android.view.Choreographer
 import android.view.FrameMetrics
 import android.view.View
@@ -40,7 +41,11 @@ class QaNativeGraphicsActivity : Activity() {
     private val choreographer by lazy { Choreographer.getInstance() }
     private var view: Scene? = null
     private var mode = ""
-    private val parity get() = mode == "parityMinimal" || mode == "parityInstrumented"
+    private val traceParity get() = mode == "parityTrace"
+    private val parity get() = mode == "parityMinimal" || mode == "parityInstrumented" || traceParity
+    private var traceToken = ""
+    private var traceStart: Map<String, Any>? = null
+    private var traceStop: Map<String, Any>? = null
     private val parityInstrumented get() = mode == "parityInstrumented"
     private var parityOriginNs = -1L
     private var previousWallUs = -1L
@@ -116,8 +121,10 @@ class QaNativeGraphicsActivity : Activity() {
                 wallStartNs = System.nanoTime()
                 metrics?.open(frameTimeNanos)
                 main.removeCallbacks(watchdog)
-                main.postDelayed(stopTask, if (parity) 90000L else 10000L)
-                traceMark("TJ45B12_native_start")
+                main.postDelayed(stopTask, if (traceParity) 20000L else if (parity) 90000L else 10000L)
+                if (traceParity) {
+                    traceStart = QaParityTraceBoundary.capture("native", traceToken, "start")
+                } else traceMark("TJ45B12_native_start")
             }
             callbacks++
             if (lastNs >= 0) {
@@ -180,6 +187,7 @@ class QaNativeGraphicsActivity : Activity() {
         })
         button(layout, "NATIVE PARITY — CALLBACK ONLY") { start("parityMinimal") }
         button(layout, "NATIVE PARITY — FRAME METRICS") { start("parityInstrumented") }
+        button(layout, "NATIVE PRESENTATION TRACE — 20 SECONDS") { start("parityTrace") }
         button(layout, "RETURN TO FLUTTER PROBE") { finish() }
     }
 
@@ -247,6 +255,7 @@ class QaNativeGraphicsActivity : Activity() {
     private fun start(selected: String) {
         if (running || draining || isFinishing || !hasWindowFocus()) return
         mode = selected
+        if (traceParity) traceToken = SystemClock.elapsedRealtimeNanos().toString()
         running = true
         val scene = Scene(this)
         view = scene
@@ -269,7 +278,9 @@ class QaNativeGraphicsActivity : Activity() {
         main.removeCallbacks(watchdog)
         val stopNs = System.nanoTime()
         metrics?.seal(stopNs)
-        traceMark("TJ45B12_native_stop")
+        if (traceParity && traceStart != null) {
+            traceStop = QaParityTraceBoundary.capture("native", traceToken, "stop")
+        } else if (!traceParity) traceMark("TJ45B12_native_stop")
         val elapsed = if (firstNs >= 0) stopNs - wallStartNs else 0L
         val endEnvironment = environment()
         main.postDelayed({
@@ -279,10 +290,16 @@ class QaNativeGraphicsActivity : Activity() {
             metrics = null
             val json = JSONObject().apply {
                 put("schemaVersion", 1)
-                put("reportType", if (parity) "cadenceParityLab" else "nativeAndroidGraphicsProbe")
+                put("reportType", if (traceParity) "cadencePresentationTraceLab" else if (parity) "cadenceParityLab" else "nativeAndroidGraphicsProbe")
                 put("mode", mode)
                 put("captureReason", reason)
-                put("requestedDurationMilliseconds", if (parity) 90000 else 10000)
+                put("requestedDurationMilliseconds", if (traceParity) 20000 else if (parity) 90000 else 10000)
+                if (traceParity) {
+                    put("traceRunToken", traceToken)
+                    put("traceBoundaryScope", "native measurement boundary; not presentation")
+                    put("traceStart", traceStart?.let { JSONObject(it) } ?: JSONObject.NULL)
+                    put("traceStop", traceStop?.let { JSONObject(it) } ?: JSONObject.NULL)
+                }
                 if (parity) {
                     put("platformPath", "nativeAndroidViewCanvas")
                     put("instrumentation", if (parityInstrumented) "windowFrameMetrics" else "callbackOnly")
@@ -420,6 +437,31 @@ class QaNativeGraphicsActivity : Activity() {
                 canvas.drawCircle(24 * dp + travel * position, height / 2f, 18 * dp, paint)
             }
         }
+    }
+}
+
+/** Shared, bounded app trace boundary. No recurring listeners or frame requests. */
+internal object QaParityTraceBoundary {
+    fun capture(path: String, token: String, boundary: String): Map<String, Any> {
+        require(path == "native" || path == "flutter")
+        require(token.matches(Regex("[0-9]{1,20}")))
+        require(boundary == "start" || boundary == "stop")
+        val name = "TJ45B20h_${path}_${token}_${boundary}"
+        val monoBefore = System.nanoTime()
+        val bootBefore = SystemClock.elapsedRealtimeNanos()
+        val enabled = Build.VERSION.SDK_INT >= 29 && Trace.isEnabled()
+        if (enabled) {
+            Trace.beginSection(name)
+            Trace.endSection()
+        }
+        val bootAfter = SystemClock.elapsedRealtimeNanos()
+        val monoAfter = System.nanoTime()
+        return mapOf(
+            "name" to name, "status" to if (enabled) "emitted" else "disabled",
+            "pid" to android.os.Process.myPid(), "tid" to android.os.Process.myTid(),
+            "nativeMonoBeforeNs" to monoBefore, "nativeMonoAfterNs" to monoAfter,
+            "nativeBootBeforeNs" to bootBefore, "nativeBootAfterNs" to bootAfter
+        )
     }
 }
 

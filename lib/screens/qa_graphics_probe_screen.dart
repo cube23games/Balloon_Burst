@@ -95,6 +95,7 @@ class QaGraphicsProbeScreen extends StatefulWidget {
   static const drain = Duration(milliseconds: 1500);
   static const parityWarmup = Duration(seconds: 2);
   static const parityDuration = Duration(seconds: 90);
+  static const presentationTraceDuration = Duration(seconds: 20);
 
   @override
   State<QaGraphicsProbeScreen> createState() => _QaGraphicsProbeScreenState();
@@ -121,6 +122,10 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
   double _position = 0;
   bool _parity = false;
   bool _parityInstrumented = false;
+  bool _presentationTrace = false;
+  String? _traceRunToken;
+  Future<Map<String, Object?>>? _traceStart;
+  Future<Map<String, Object?>>? _traceStop;
   bool _parityAwakeRequested = false;
   bool _parityAwakeConfirmed = false;
   bool _parityArmingCancelled = false;
@@ -210,7 +215,23 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
     unawaited(_parityAwake(false));
   }
 
-  Future<void> _startParity(bool instrumented) async {
+  // Two boundary-only IPC receipts. The Android timestamp is not the
+  // originating Flutter callback time; round-trip latency is retained.
+  Future<Map<String, Object?>> _markPresentationTrace(String boundary) async {
+    final roundTrip = Stopwatch()..start();
+    try {
+      final result = await const MethodChannel('com.cube23.balloonburst/lifecycle')
+          .invokeMapMethod<String, Object?>('traceQaParityBoundary', {
+        'token': _traceRunToken, 'boundary': boundary,
+      }).timeout(const Duration(seconds: 2));
+      return {...?result, if (result == null) 'status': 'unavailable',
+        'roundTripUs': roundTrip.elapsedMicroseconds};
+    } catch (_) {
+      return {'status': 'unavailable', 'roundTripUs': roundTrip.elapsedMicroseconds};
+    }
+  }
+
+  Future<void> _startParity(bool instrumented, {bool trace = false}) async {
     if (!QaBenchmarkFlags.enabled || _started || _closing || _nativeLaunching ||
         ModalRoute.of(context)?.isCurrent != true ||
         ModalRoute.of(context)?.animation?.status != AnimationStatus.completed) return;
@@ -228,11 +249,14 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
     }
     _parity = true;
     _parityInstrumented = instrumented;
+    _presentationTrace = trace;
+    _traceRunToken = trace ? DateTime.now().microsecondsSinceEpoch.toString() : null;
     _parityAwakeConfirmed = awake;
     _mode = QaGraphicsProbeMode.animated;
     _start();
     if (!_started) {
       _parity = false;
+      _presentationTrace = false;
       _releaseParityAwake();
       setState(() {});
     }
@@ -285,7 +309,10 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
             WidgetsBinding.instance.addTimingsCallback(_onTimings);
             _listening = true;
           }
-          _stopTimer = Timer(QaGraphicsProbeScreen.parityDuration,
+          if (_presentationTrace) _traceStart = _markPresentationTrace('start');
+          _stopTimer = Timer(_presentationTrace
+              ? QaGraphicsProbeScreen.presentationTraceDuration
+              : QaGraphicsProbeScreen.parityDuration,
               () => _stop('durationReached'));
         }
         _parityPairs.observe(timestampUs);
@@ -342,6 +369,9 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
     if (!_measuring || !mounted || _closing) return;
     _cancelRequests();
     _evidence.ownership.seal();
+    if (_presentationTrace && _traceStart != null) {
+      _traceStop = _markPresentationTrace('stop');
+    }
     _releaseParityAwake();
     final endDisplay = _display();
     final wallUs = _wall.elapsedMicroseconds;
@@ -361,14 +391,25 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
         // Missing platform channel or unavailable view is not runtime evidence.
       }
       if (!mounted || _closing) return;
+      final traceStart = _presentationTrace ? await _traceStart : null;
+      final traceStop = _presentationTrace ? await _traceStop : null;
+      if (!mounted || _closing) return;
       final json = const JsonEncoder.withIndent('  ').convert({
         'schemaVersion': 1,
-        'reportType': _parity ? 'cadenceParityLab' : 'independentGraphicsProbe',
+        'reportType': _presentationTrace ? 'cadencePresentationTraceLab'
+            : _parity ? 'cadenceParityLab' : 'independentGraphicsProbe',
         'mode': _mode.name,
         'captureReason': reason,
-        'requestedDurationMilliseconds': (_parity
-            ? QaGraphicsProbeScreen.parityDuration
+        'requestedDurationMilliseconds': (_presentationTrace
+            ? QaGraphicsProbeScreen.presentationTraceDuration
+            : _parity ? QaGraphicsProbeScreen.parityDuration
             : QaGraphicsProbeScreen.duration).inMilliseconds,
+        if (_presentationTrace) ...{
+          'traceRunToken': _traceRunToken,
+          'traceBoundaryScope': 'Android IPC receipt; not Flutter callback or presentation',
+          'traceStart': traceStart,
+          'traceStop': traceStop,
+        },
         if (_parity) ...{
           'platformPath': 'flutterPainterSignal',
           'instrumentation': _parityInstrumented ? 'frameTimings' : 'callbackOnly',
@@ -466,7 +507,8 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
       },
       child: json != null
           ? Scaffold(
-              appBar: AppBar(title: Text(_parity ? 'CADENCE PARITY REPORT' : 'QA GRAPHICS REPORT')),
+              appBar: AppBar(title: Text(_presentationTrace ? 'PRESENTATION TRACE REPORT'
+                  : _parity ? 'CADENCE PARITY REPORT' : 'QA GRAPHICS REPORT')),
               body: SafeArea(child: Column(children: [
                 Expanded(child: SingleChildScrollView(
                   padding: const EdgeInsets.all(12),
@@ -579,6 +621,11 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
                         key: const ValueKey('qa-parity-instrumented'),
                         onPressed: _nativeLaunching ? null : () => _startParity(true),
                         child: const Text('FLUTTER PARITY — FRAME TIMINGS'),
+                      ),
+                      ElevatedButton(
+                        key: const ValueKey('qa-parity-trace'),
+                        onPressed: _nativeLaunching ? null : () => _startParity(false, trace: true),
+                        child: const Text('FLUTTER PRESENTATION TRACE — 20 SECONDS'),
                       ),
                     ],
                   )),
