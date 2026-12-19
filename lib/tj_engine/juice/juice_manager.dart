@@ -24,6 +24,7 @@ class JuiceManager {
   int _idCounter = 0;
 
   List<ScoreBurst> get scoreBursts => List.unmodifiable(_scoreBursts);
+  bool get hasScoreBursts => _scoreBursts.isNotEmpty;
 
   void clear() {
     _scoreBursts.clear();

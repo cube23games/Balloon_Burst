@@ -27,6 +27,10 @@ class GameController {
   final SpeedCurve speed;
   final GameState gameState;
 
+  // Both tap rhythm and escape mercy must use the same timing domain.
+  // Ordinary gameplay defaults to the existing wall-clock behavior.
+  final DateTime Function() _tapNow;
+
   // Telemetry-only counters
   int _escapeCount = 0;
   int _missCount = 0;
@@ -45,7 +49,8 @@ class GameController {
     required this.tier,
     required this.speed,
     required this.gameState,
-  });
+    DateTime Function()? tapNow,
+  }) : _tapNow = tapNow ?? DateTime.now;
 
   /// Read-only telemetry
   int get escapeCount => _escapeCount;
@@ -58,6 +63,12 @@ class GameController {
   bool get timingLockActive => _timingLockActive;
 
   double get accuracy01 => momentum.accuracy01;
+
+  /// Time since the last registered tap, measured in its own timing domain.
+  Duration? get timeSinceLastTap {
+    final last = lastTapTime;
+    return last == null ? null : _tapNow().difference(last);
+  }
 
   void update(List<Balloon> balloons, double dt) {
     momentum.update(dt);
@@ -75,7 +86,7 @@ class GameController {
   }
 
   void registerTap({required bool hit, bool perfect = false}) {
-    final now = DateTime.now();
+    final now = _tapNow();
     lastTapTime = now;
     _lastTapPerfect = hit && perfect;
 
