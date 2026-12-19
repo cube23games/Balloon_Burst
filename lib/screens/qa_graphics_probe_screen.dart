@@ -113,6 +113,7 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
   bool _nativeLaunching = false;
   bool _densityOpen = false;
   bool _architectureOpen = false;
+  bool _cadenceOpen = false;
   int? _firstFrameUs;
   double _position = 0;
   Map<String, Object?>? _displayStart;
@@ -167,7 +168,7 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
     }
   }
 
-  void _openDensity({bool architecture = false}) {
+  void _openDensity({bool architecture = false, bool cadence = false}) {
     if (!QaBenchmarkFlags.enabled || _started || _closing || _nativeLaunching ||
         ModalRoute.of(context)?.isCurrent != true ||
         ModalRoute.of(context)?.animation?.status != AnimationStatus.completed) {
@@ -176,6 +177,7 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
     setState(() {
       _densityOpen = true;
       _architectureOpen = architecture;
+      _cadenceOpen = cadence;
     });
   }
 
@@ -336,6 +338,7 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
     }
     if (_densityOpen) return QaBalloonDensityLab(
         architecture: _architectureOpen,
+        cadence: _cadenceOpen,
         onReturn: () => setState(() => _densityOpen = false));
     final json = _reportJson;
     return PopScope(
@@ -423,6 +426,12 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
                         child: const Text('OPEN REPAINT ARCHITECTURE LAB'),
                       ),
                       ElevatedButton(
+                        key: const ValueKey('qa-cadence-open'),
+                        onPressed: _nativeLaunching ? null :
+                            () => _openDensity(cadence: true),
+                        child: const Text('OPEN FRAME CADENCE LAB'),
+                      ),
+                      ElevatedButton(
                         key: const ValueKey('qa-native-graphics-start'),
                         onPressed: _nativeLaunching ? null : _launchNative,
                         child: const Text('OPEN NATIVE ANDROID PROBE'),
@@ -453,13 +462,15 @@ class _CirclePainter extends CustomPainter {
 
 /// Automatic density/overlap suite embedded in the already isolated graphics
 /// route. No nested route, gameplay, storage, audio or shared debug log.
-/// B20c uses rebuild only; B20d compares three render paths with the same clock.
+/// B20c uses rebuild only; B20d compares paths; B20e balances density order.
 /// Warmup and receipt drain are excluded from measured callback intervals.
 class QaBalloonDensityLab extends StatefulWidget {
   const QaBalloonDensityLab({super.key, required this.onReturn,
-      this.architecture = false});
+      this.architecture = false, this.cadence = false})
+      : assert(!architecture || !cadence);
   final VoidCallback onReturn;
   final bool architecture;
+  final bool cadence;
 
   static const warmup = Duration(seconds: 2);
   static const duration = Duration(seconds: 10);
@@ -471,10 +482,67 @@ class QaBalloonDensityLab extends StatefulWidget {
 
 class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
     with WidgetsBindingObserver {
-  late final _sequence = widget.architecture
-      ? QaDensityArchitecturePhase.sequence
-      : QaDensityWorkload.sequence.map((w) =>
-          QaDensityArchitecturePhase(w, QaDensityRenderPath.rebuild)).toList();
+  late final _sequence = widget.cadence
+      ? QaCadencePhasePlan.sequence
+      : widget.architecture
+          ? QaDensityArchitecturePhase.sequence
+          : QaDensityWorkload.sequence.map((w) =>
+              QaDensityArchitecturePhase(w, QaDensityRenderPath.rebuild)).toList();
+  bool get _extended => widget.architecture || widget.cadence;
+  static int _nextCadenceSession = 0;
+  late final int _cadenceSession = ++_nextCadenceSession;
+  bool _nativeRequested = false;
+  String _nativeStartStatus = 'notRequested';
+
+  // Only boundaries cross the platform channel; never request native frames.
+  Future<void> _startNativeCadence() async {
+    _nativeRequested = true;
+    try {
+      _nativeStartStatus = await _labChannel.invokeMethod<String>(
+          'startQaCadenceWindow', _cadenceSession)
+          .timeout(const Duration(seconds: 2)) ?? 'unavailable';
+    } catch (_) {
+      _nativeStartStatus = 'unavailable';
+    }
+  }
+
+  Future<void> _markNativeCadence(bool open) async {
+    if (!_nativeRequested || _nativeStartStatus != 'enabled') return;
+    try {
+      await _labChannel.invokeMethod<bool>('markQaCadenceWindow', {
+        'session': _cadenceSession, 'phase': _index, 'open': open,
+      }).timeout(const Duration(seconds: 2));
+    } catch (_) {
+      // Missing or rejected marks remain visible as absent native windows.
+    }
+  }
+
+  Future<Map<String, Object?>> _finishNativeCadence() async {
+    if (!_nativeRequested) return const {'status': 'notRequested'};
+    _nativeRequested = false;
+    try {
+      return await _labChannel.invokeMapMethod<String, Object?>(
+          'finishQaCadenceWindow', _cadenceSession)
+          .timeout(const Duration(seconds: 2)) ?? const {'status': 'unavailable'};
+    } catch (_) {
+      // Ordered cancellation also covers an unacknowledged finish.
+      unawaited(_cancelNativeSession());
+      return const {'status': 'unavailable'};
+    }
+  }
+
+  Future<void> _cancelNativeSession() async {
+    try {
+      await _labChannel.invokeMethod<void>('cancelQaCadenceWindow',
+          _cadenceSession).timeout(const Duration(seconds: 2));
+    } catch (_) {}
+  }
+
+  void _cancelNativeCadence() {
+    if (!_nativeRequested) return;
+    _nativeRequested = false;
+    unawaited(_cancelNativeSession());
+  }
   final _motion = ValueNotifier<double>(0);
   bool _arming = false;
   bool _armingCancelled = false;
@@ -565,13 +633,16 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
         const SnackBar(content: Text('Viewport too small for density lab')));
       return;
     }
-    if (widget.architecture) {
+    if (_extended) {
       setState(() {
         _arming = true;
         _armingCancelled = false;
       });
       _screenAwakeRequested = true;
       final awake = await _keepScreenAwake(true);
+      if (mounted && !_disposed && !_armingCancelled && widget.cadence) {
+        await _startNativeCadence();
+      }
       // Disposal/interruption releases the request in channel order. Do not
       // send a second late release that could affect a newly opened lab.
       if (!mounted || _disposed) return;
@@ -585,6 +656,7 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
       if (lifecycle != null && lifecycle != AppLifecycleState.resumed ||
           ModalRoute.of(context)?.isCurrent != true) {
         _releaseScreenAwake();
+        _cancelNativeCadence();
         setState(() {});
         return;
       }
@@ -608,7 +680,15 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
     _draining = false;
     setState(() {});
     _timer = Timer(QaBalloonDensityLab.warmup, () {
-      if (_running && !_disposed) _collect = true;
+      if (!_running || _disposed) return;
+      _collect = true;
+      // In a cadence investigation, a missing callback is evidence.
+      // Do not leave the phone awake indefinitely awaiting measurement.
+      if (widget.cadence) {
+        _timer = Timer(const Duration(seconds: 5), () {
+          if (!_measuring) _interrupt('noMeasurementCallback');
+        });
+      }
     });
     _schedule();
   }
@@ -625,7 +705,9 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
     final stamp = scheduler.currentSystemFrameTimeStamp.inMicroseconds;
     _originUs ??= stamp;
     if (_collect && !_measuring) {
+      if (widget.cadence) _timer?.cancel();
       _measuring = true;
+      if (widget.cadence) unawaited(_markNativeCadence(true));
       _wall.start();
       WidgetsBinding.instance.addTimingsCallback(_onTimings);
       _listening = true;
@@ -673,6 +755,7 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
 
   void _endMeasurement() {
     if (!_running || _disposed || _draining) return;
+    if (widget.cadence && _measuring) unawaited(_markNativeCadence(false));
     _cancelRequests();
     _draining = true;
     _evidence!.ownership.seal();
@@ -702,7 +785,11 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
       'balloonCount': workload.count,
       'overlapping': workload.overlapping,
       'centerPitchLogicalPx': workload.pitch,
-      if (widget.architecture) ...{
+      if (widget.cadence) ...{
+        'blockIndex': _index ~/ 3,
+        'positionInBlock': _index % 3,
+      },
+      if (_extended) ...{
         'renderPath': phase.path.name,
         'measuredSceneBuilds': _sceneBuilds,
         'measuredArtworkPaints': _artworkPaints,
@@ -736,6 +823,7 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
 
   void _interrupt(String reason) {
     if (!_running || _disposed || _finishing) return;
+    if (widget.cadence && _measuring) unawaited(_markNativeCadence(false));
     _cancelRequests();
     if (_evidence != null) _savePhase(reason);
     unawaited(_finish(reason));
@@ -748,6 +836,8 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
     _cancelRequests();
     _removeListener();
     final displayEnd = _display();
+    final nativeCadence = widget.cadence ? await _finishNativeCadence() : null;
+    if (!mounted || _disposed) return;
     Map<String, Object?> surface = const {'observedSurface': 'unverified'};
     try {
       final result = await const MethodChannel('com.cube23.balloonburst/lifecycle')
@@ -758,8 +848,9 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
     if (!mounted || _disposed) return;
     final json = const JsonEncoder.withIndent('  ').convert({
       'schemaVersion': 1,
-      'reportType': widget.architecture
-          ? 'balloonRepaintArchitectureLab' : 'balloonDensityOverlapLab',
+      'reportType': widget.cadence ? 'balloonFrameCadenceLab'
+          : widget.architecture
+              ? 'balloonRepaintArchitectureLab' : 'balloonDensityOverlapLab',
       'captureReason': reason,
       'plannedPhases': _sequence.length,
       'recordedPhases': _results.length,
@@ -771,9 +862,19 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
       'motion': 'shared vertical triangular translation',
       'speedLogicalPxPerSecond': QaDensityWorkload.speed,
       'amplitudeLogicalPx': QaDensityWorkload.amplitude,
-      'renderPath': widget.architecture
-          ? 'per-phase rebuild, painterSignal or retainedTransform'
-          : 'continuous widget rebuild and repaint in every phase',
+      'renderPath': widget.cadence ? 'painterSignal in every phase'
+          : widget.architecture
+              ? 'per-phase rebuild, painterSignal or retainedTransform'
+              : 'continuous widget rebuild and repaint in every phase',
+      if (widget.cadence) ...{
+        'screenAwakeConfirmedAtStart': _screenAwakeConfirmed,
+        'blockOrder': QaCadencePhasePlan.blocks,
+        'nativeWindowStartStatus': _nativeStartStatus,
+        'nativeWindowEvidence': nativeCadence,
+        'nativeTimingScope': 'host Window FrameMetrics intended-vsync intervals '
+            'bounded by native receipt of phase marks; not Flutter frame '
+            'identity or physical presentation. No native frame requests.',
+      },
       if (widget.architecture) ...{
         'screenAwakeConfirmedAtStart': _screenAwakeConfirmed,
         'retainedArtworkScope': 'fixed group in RepaintBoundary; transform-only updates, static danger strip; raster cache not guaranteed',
@@ -809,6 +910,7 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
     if (!_arming) return;
     _armingCancelled = true;
     _releaseScreenAwake();
+    _cancelNativeCadence();
   }
 
   @override
@@ -823,6 +925,7 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
     _arming = false;
     _running = false;
     _releaseScreenAwake();
+    _cancelNativeCadence();
     _cancelRequests();
     _evidence?.ownership.freeze();
     _removeListener();
@@ -844,8 +947,9 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
     final report = _report;
     if (report != null) {
       return Scaffold(
-        appBar: AppBar(title: Text(widget.architecture
-            ? 'REPAINT ARCHITECTURE REPORT' : 'BALLOON DENSITY REPORT')),
+        appBar: AppBar(title: Text(widget.cadence ? 'FRAME CADENCE REPORT'
+            : widget.architecture
+                ? 'REPAINT ARCHITECTURE REPORT' : 'BALLOON DENSITY REPORT')),
         body: SafeArea(child: Column(children: [
           Expanded(child: SingleChildScrollView(
             padding: const EdgeInsets.all(12),
@@ -896,12 +1000,17 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
       );
     }
     return Scaffold(
-      appBar: AppBar(title: Text(widget.architecture
-          ? 'REPAINT ARCHITECTURE LAB' : 'BALLOON DENSITY LAB')),
+      appBar: AppBar(title: Text(widget.cadence ? 'FRAME CADENCE LAB'
+          : widget.architecture
+              ? 'REPAINT ARCHITECTURE LAB' : 'BALLOON DENSITY LAB')),
       body: SafeArea(child: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          if (widget.architecture)
+          if (widget.cadence)
+            const Text('18 automatic phases: empty, one and six separated '
+                'balloons in all six orders. Same painter signal in every phase. '
+                '2s warmup, 10s measurement, 1.5s drain. Keep foreground; no taps.')
+          else if (widget.architecture)
             const Text('24 automatic phases: empty, one, six separated and six grouped; '
                 'rebuild, direct painter signal and retained transform, then reverse. '
                 '2s warmup, 10s measurement, 1.5s drain. Keep foreground; no taps.')
@@ -914,8 +1023,9 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
           ElevatedButton(
             key: const ValueKey('qa-density-start'),
             onPressed: _arming ? null : _start,
-            child: Text(widget.architecture
-                ? 'START AUTOMATIC ARCHITECTURE LAB' : 'START AUTOMATIC DENSITY LAB'),
+            child: Text(widget.cadence ? 'START AUTOMATIC CADENCE LAB'
+                : widget.architecture
+                    ? 'START AUTOMATIC ARCHITECTURE LAB' : 'START AUTOMATIC DENSITY LAB'),
           ),
           TextButton(onPressed: widget.onReturn,
               child: const Text('RETURN TO GRAPHICS PROBE')),

@@ -79,3 +79,20 @@ class QaDensityArchitecturePhase {
     return List.unmodifiable([...forward, ...forward.reversed]);
   }
 }
+
+/// B20e: every permutation of 0, 1 and 6 separated balloons exactly once.
+/// Each workload occupies each position twice, with no adjacent repeats.
+/// The render architecture is fixed across phases.
+class QaCadencePhasePlan {
+  static const blocks = <List<int>>[
+    [0, 1, 6], [0, 6, 1], [6, 0, 1],
+    [6, 1, 0], [1, 6, 0], [1, 0, 6],
+  ];
+
+  static List<QaDensityArchitecturePhase> get sequence => List.unmodifiable([
+    for (final block in blocks)
+      for (final count in block)
+        QaDensityArchitecturePhase(
+            QaDensityWorkload(count), QaDensityRenderPath.painterSignal),
+  ]);
+}

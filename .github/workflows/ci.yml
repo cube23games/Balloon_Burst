@@ -73,6 +73,10 @@ jobs:
 
       - name: Verify density laboratory lifecycle and geometry
         run: |
+          cadence_classes="$(mktemp -d)"
+          javac -d "$cadence_classes" android/app/src/main/java/com/cube23/balloonburst/QaCadenceWindowEvidence.java tools/QaCadenceWindowEvidenceTest.java
+          java -cp "$cadence_classes" QaCadenceWindowEvidenceTest
+          rm -rf "$cadence_classes"
           flutter test test/qa_density_workload_test.dart
           flutter test --dart-define=TJ45O_BENCHMARK=true test/qa_density_workload_test.dart
 

@@ -28,6 +28,7 @@ class MainActivity : FlutterActivity() {
     private val qaWindowChannelName = "com.cube23.balloonburst/qa_window_frames"
     private var qaWindowChannel: MethodChannel? = null
     private var qaWindowProbe: QaWindowFrameMetrics? = null
+    private var qaCadenceWindowProbe: QaCadenceWindowProbe? = null
     private var lifecycleChannel: MethodChannel? = null
     private var sentPaused = false
     private var qaLabOwnsKeepScreenOn = false
@@ -137,6 +138,48 @@ class MainActivity : FlutterActivity() {
                 "getDeviceDiagnostics" -> result.success(buildDeviceDiagnostics())
                 "getQaRenderSurface" -> result.success(qaRenderSurfaceSnapshot())
                 "setQaLabKeepScreenOn" -> result.success(setQaLabScreenAwake(call.arguments == true))
+                // Packaged TextureView QA only. A session token prevents a
+                // delayed shutdown from touching a subsequent lab.
+                "startQaCadenceWindow" -> {
+                    val session = (call.arguments as? Number)?.toLong() ?: -1L
+                    if (!qaTextureRequested() || session <= 0L ||
+                        !hasWindowFocus() || isFinishing || isDestroyed) {
+                        result.success("qaUnavailable")
+                    } else {
+                        qaCadenceWindowProbe?.stop("replaced")
+                        val probe = QaCadenceWindowProbe(session, window, this)
+                        qaCadenceWindowProbe = probe
+                        result.success(probe.start())
+                    }
+                }
+                "markQaCadenceWindow" -> {
+                    val args = call.arguments as? Map<*, *>
+                    val session = (args?.get("session") as? Number)?.toLong()
+                    val phase = (args?.get("phase") as? Number)?.toInt()
+                    val open = args?.get("open") as? Boolean
+                    val probe = qaCadenceWindowProbe
+                    result.success(probe != null && probe.session == session &&
+                        phase != null && open != null && probe.mark(phase, open))
+                }
+                "finishQaCadenceWindow" -> {
+                    val session = (call.arguments as? Number)?.toLong()
+                    val probe = qaCadenceWindowProbe
+                    if (probe != null && probe.session == session) {
+                        qaCadenceWindowProbe = null
+                        result.success(probe.finish())
+                    } else {
+                        result.success(mapOf("status" to "noMatchingSession"))
+                    }
+                }
+                "cancelQaCadenceWindow" -> {
+                    val session = (call.arguments as? Number)?.toLong()
+                    val probe = qaCadenceWindowProbe
+                    if (probe != null && probe.session == session) {
+                        probe.stop("cancelled")
+                        qaCadenceWindowProbe = null
+                    }
+                    result.success(null)
+                }
                 "launchQaNativeGraphics" -> {
                     // The component is absent from every non-benchmark APK.
                     // A Dart flag or an externally supplied Intent is not a gate.
@@ -264,6 +307,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        qaCadenceWindowProbe?.stop("engineDetached")
+        qaCadenceWindowProbe = null
         releaseQaLabScreenAwake()
         nativeGraphicsResult?.error("qa-detached", "Flutter engine detached", null)
         nativeGraphicsResult = null
@@ -293,6 +338,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onPause() {
+        qaCadenceWindowProbe?.stop("activityPaused")
         releaseQaLabScreenAwake()
         super.onPause()
         sendNativeDebug("onPause")

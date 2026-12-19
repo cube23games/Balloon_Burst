@@ -223,4 +223,220 @@ void main() {
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
   });
 
+  test('cadence blocks cover every order and keep one render path', () {
+    final phases = QaCadencePhasePlan.sequence;
+    expect(phases.length, 18);
+    expect(phases.map((p) => p.workload.count), [
+      0, 1, 6, 0, 6, 1, 6, 0, 1,
+      6, 1, 0, 1, 6, 0, 1, 0, 6,
+    ]);
+    expect(phases.every((p) =>
+        p.path == QaDensityRenderPath.painterSignal && !p.workload.overlapping),
+        isTrue);
+    final blocks = <String>{};
+    for (var i = 0; i < phases.length; i += 3) {
+      final block = phases.skip(i).take(3).map((p) => p.workload.count);
+      expect(block.toSet(), {0, 1, 6});
+      blocks.add(block.join(','));
+    }
+    expect(blocks.length, 6);
+    for (final count in [0, 1, 6]) {
+      for (var position = 0; position < 3; position++) {
+        expect(List.generate(6, (i) => phases[i * 3 + position])
+            .where((p) => p.workload.count == count).length, 2);
+      }
+    }
+    for (var i = 1; i < phases.length; i++) {
+      expect(phases[i].workload.count,
+          isNot(phases[i - 1].workload.count));
+    }
+  });
+
+  testWidgets('cadence suite marks native intervals and preserves QA gating',
+      (tester) async {
+    const channel = MethodChannel('com.cube23.balloonburst/lifecycle');
+    final calls = <MethodCall>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      switch (call.method) {
+        case 'setQaLabKeepScreenOn': return true;
+        case 'startQaCadenceWindow': return 'enabled';
+        case 'markQaCadenceWindow': return true;
+        case 'finishQaCadenceWindow':
+          return {'status': 'enabled', 'phases': <Object?>[]};
+        case 'getQaRenderSurface': return {'observedSurface': 'textureView'};
+        default: return null;
+      }
+    });
+    await tester.pumpWidget(MaterialApp(home: QaBalloonDensityLab(
+        cadence: true, onReturn: () {})));
+    await tester.pumpAndSettle();
+    if (!QaBenchmarkFlags.enabled) {
+      expect(find.byKey(const ValueKey('qa-density-start')), findsNothing);
+      expect(calls, isEmpty);
+    } else {
+      await tester.tap(find.text('START AUTOMATIC CADENCE LAB'));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(find.byKey(const ValueKey('qa-density-active')), findsOneWidget);
+      for (var i = 0; i < 18; i++) {
+        await tester.pump(QaBalloonDensityLab.warmup);
+        await tester.pump(const Duration(milliseconds: 17));
+        await tester.pump(const Duration(milliseconds: 17));
+        await tester.pump(QaBalloonDensityLab.duration);
+        await tester.pump(QaBalloonDensityLab.drain);
+      }
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      final report = tester.widget<SelectableText>(
+          find.byKey(const ValueKey('qa-density-report-json')));
+      final json = jsonDecode(report.data!) as Map<String, dynamic>;
+      expect(json['reportType'], 'balloonFrameCadenceLab');
+      expect(json['captureReason'], 'complete');
+      expect(json['recordedPhases'], 18);
+      expect(json['screenAwakeConfirmedAtStart'], true);
+      expect(json['nativeWindowStartStatus'], 'enabled');
+      expect(json['nativeWindowEvidence']['status'], 'enabled');
+      final phases = json['phases'] as List<dynamic>;
+      expect(phases.map((p) => p['balloonCount']),
+          QaCadencePhasePlan.sequence.map((p) => p.workload.count));
+      for (var i = 0; i < phases.length; i++) {
+        expect(phases[i]['blockIndex'], i ~/ 3);
+        expect(phases[i]['positionInBlock'], i % 3);
+        expect(phases[i]['renderPath'], 'painterSignal');
+        expect(phases[i]['measuredSceneBuilds'], 0);
+        if (phases[i]['balloonCount'] != 0) {
+          expect(phases[i]['measuredArtworkPaints'], greaterThan(0));
+        }
+      }
+      final start = calls.singleWhere((c) => c.method == 'startQaCadenceWindow');
+      final marks = calls.where((c) => c.method == 'markQaCadenceWindow').toList();
+      expect(marks.length, 36);
+      for (var i = 0; i < marks.length; i++) {
+        expect(marks[i].arguments, {
+          'session': start.arguments, 'phase': i ~/ 2, 'open': i.isEven,
+        });
+      }
+      expect(calls.singleWhere((c) => c.method == 'finishQaCadenceWindow').arguments,
+          start.arguments);
+      expect(calls.where((c) => c.method == 'setQaLabKeepScreenOn')
+          .map((c) => c.arguments), [true, false]);
+      expect(calls.where((c) => c.method == 'cancelQaCadenceWindow'), isEmpty);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+  });
+
+  testWidgets('cadence disposal cancels native session and releases screen flag',
+      (tester) async {
+    if (!QaBenchmarkFlags.enabled) return;
+    const channel = MethodChannel('com.cube23.balloonburst/lifecycle');
+    final calls = <MethodCall>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return call.method == 'startQaCadenceWindow' ? 'enabled' : true;
+    });
+    await tester.pumpWidget(MaterialApp(home: QaBalloonDensityLab(
+        cadence: true, onReturn: () {})));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('START AUTOMATIC CADENCE LAB'));
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(QaBalloonDensityLab.warmup);
+    await tester.pump(const Duration(milliseconds: 17));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 20));
+    expect(tester.takeException(), isNull);
+    final start = calls.singleWhere((c) => c.method == 'startQaCadenceWindow');
+    expect(calls.singleWhere((c) => c.method == 'cancelQaCadenceWindow').arguments,
+        start.arguments);
+    expect(calls.where((c) => c.method == 'setQaLabKeepScreenOn')
+        .map((c) => c.arguments), [true, false]);
+    expect(calls.where((c) => c.method == 'finishQaCadenceWindow'), isEmpty);
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+  });
+
+  testWidgets('missing native observation is explicit, not zero native frames',
+      (tester) async {
+    if (!QaBenchmarkFlags.enabled) return;
+    const channel = MethodChannel('com.cube23.balloonburst/lifecycle');
+    final calls = <MethodCall>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      switch (call.method) {
+        case 'setQaLabKeepScreenOn': return true;
+        case 'startQaCadenceWindow': return 'unsupportedSdk';
+        case 'finishQaCadenceWindow': return {'status': 'unsupportedSdk'};
+        case 'getQaRenderSurface': return {'observedSurface': 'textureView'};
+        default: return null;
+      }
+    });
+    await tester.pumpWidget(MaterialApp(home: QaBalloonDensityLab(
+        cadence: true, onReturn: () {})));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('START AUTOMATIC CADENCE LAB'));
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+    for (var i = 0; i < 18; i++) {
+      await tester.pump(QaBalloonDensityLab.warmup);
+      await tester.pump(QaBalloonDensityLab.duration);
+      await tester.pump(QaBalloonDensityLab.drain);
+    }
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+    final report = tester.widget<SelectableText>(
+        find.byKey(const ValueKey('qa-density-report-json')));
+    final json = jsonDecode(report.data!) as Map<String, dynamic>;
+    expect(json['captureReason'], 'complete');
+    expect(json['recordedPhases'], 18);
+    expect(json['nativeWindowStartStatus'], 'unsupportedSdk');
+    expect(json['nativeWindowEvidence']['status'], 'unsupportedSdk');
+    expect(calls.where((c) => c.method == 'markQaCadenceWindow'), isEmpty);
+    expect(calls.where((c) => c.method == 'setQaLabKeepScreenOn')
+        .map((c) => c.arguments), [true, false]);
+    await tester.pumpWidget(const SizedBox.shrink());
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+  });
+
+  testWidgets('cadence missing measurement callback ends with partial report',
+      (tester) async {
+    if (!QaBenchmarkFlags.enabled) return;
+    const channel = MethodChannel('com.cube23.balloonburst/lifecycle');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      switch (call.method) {
+        case 'setQaLabKeepScreenOn': return true;
+        case 'startQaCadenceWindow': return 'enabled';
+        case 'finishQaCadenceWindow': return {'status': 'enabled', 'phases': []};
+        case 'getQaRenderSurface': return {'observedSurface': 'textureView'};
+        default: return true;
+      }
+    });
+    await tester.pumpWidget(MaterialApp(home: QaBalloonDensityLab(
+        cadence: true, onReturn: () {})));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('START AUTOMATIC CADENCE LAB'));
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+    // Fake time crosses warmup and the watchdog without delivering a frame.
+    await tester.pump(const Duration(seconds: 8));
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+    final report = tester.widget<SelectableText>(
+        find.byKey(const ValueKey('qa-density-report-json')));
+    final json = jsonDecode(report.data!) as Map<String, dynamic>;
+    expect(json['captureReason'], 'noMeasurementCallback');
+    expect(json['recordedPhases'], 1);
+    expect(json['phases'][0]['captureReason'], 'noMeasurementCallback');
+    expect(json['phases'][0]['evidence']['callbackCount'], 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+  });
+
 }
