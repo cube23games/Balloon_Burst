@@ -96,3 +96,25 @@ class QaCadencePhasePlan {
             QaDensityWorkload(count), QaDensityRenderPath.painterSignal),
   ]);
 }
+
+/// B20f: repeat exactly the same workload in three continuous epochs.
+/// Measurement windows are observation boundaries, not animation resets.
+class QaTemporalCadencePlan {
+  static const epochCount = 3;
+  static const windowsPerEpoch = 6;
+  static const windowCount = epochCount * windowsPerEpoch;
+  static const warmup = Duration(seconds: 2);
+  static const measurement = Duration(seconds: 15);
+  static const recovery = Duration(seconds: 20);
+  static const drain = Duration(milliseconds: 1500);
+
+  static int epoch(int index) => index ~/ windowsPerEpoch;
+  static bool endsEpoch(int index) => (index + 1) % windowsPerEpoch == 0;
+  static String intervention(int epoch) => const [
+    'initial', 'pauseResumeSamePainter', 'pauseRemountPainter',
+  ][epoch];
+
+  static List<QaDensityArchitecturePhase> get sequence => List.unmodifiable(
+      List.filled(windowCount, const QaDensityArchitecturePhase(
+          QaDensityWorkload(1), QaDensityRenderPath.painterSignal)));
+}

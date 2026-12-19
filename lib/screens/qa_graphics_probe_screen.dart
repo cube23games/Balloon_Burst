@@ -114,6 +114,7 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
   bool _densityOpen = false;
   bool _architectureOpen = false;
   bool _cadenceOpen = false;
+  bool _temporalOpen = false;
   int? _firstFrameUs;
   double _position = 0;
   Map<String, Object?>? _displayStart;
@@ -168,7 +169,8 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
     }
   }
 
-  void _openDensity({bool architecture = false, bool cadence = false}) {
+  void _openDensity({bool architecture = false, bool cadence = false,
+      bool temporal = false}) {
     if (!QaBenchmarkFlags.enabled || _started || _closing || _nativeLaunching ||
         ModalRoute.of(context)?.isCurrent != true ||
         ModalRoute.of(context)?.animation?.status != AnimationStatus.completed) {
@@ -178,6 +180,7 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
       _densityOpen = true;
       _architectureOpen = architecture;
       _cadenceOpen = cadence;
+      _temporalOpen = temporal;
     });
   }
 
@@ -339,6 +342,7 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
     if (_densityOpen) return QaBalloonDensityLab(
         architecture: _architectureOpen,
         cadence: _cadenceOpen,
+        temporal: _temporalOpen,
         onReturn: () => setState(() => _densityOpen = false));
     final json = _reportJson;
     return PopScope(
@@ -432,6 +436,12 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
                         child: const Text('OPEN FRAME CADENCE LAB'),
                       ),
                       ElevatedButton(
+                        key: const ValueKey('qa-temporal-open'),
+                        onPressed: _nativeLaunching ? null :
+                            () => _openDensity(temporal: true),
+                        child: const Text('OPEN TEMPORAL CADENCE LAB'),
+                      ),
+                      ElevatedButton(
                         key: const ValueKey('qa-native-graphics-start'),
                         onPressed: _nativeLaunching ? null : _launchNative,
                         child: const Text('OPEN NATIVE ANDROID PROBE'),
@@ -463,14 +473,16 @@ class _CirclePainter extends CustomPainter {
 /// Automatic density/overlap suite embedded in the already isolated graphics
 /// route. No nested route, gameplay, storage, audio or shared debug log.
 /// B20c uses rebuild only; B20d compares paths; B20e balances density order.
+/// B20f uses continuous observation windows and controlled recovery pauses.
 /// Warmup and receipt drain are excluded from measured callback intervals.
 class QaBalloonDensityLab extends StatefulWidget {
   const QaBalloonDensityLab({super.key, required this.onReturn,
-      this.architecture = false, this.cadence = false})
-      : assert(!architecture || !cadence);
+      this.architecture = false, this.cadence = false, this.temporal = false})
+      : assert(!(architecture && cadence) && !(temporal && (architecture || cadence)));
   final VoidCallback onReturn;
   final bool architecture;
   final bool cadence;
+  final bool temporal;
 
   static const warmup = Duration(seconds: 2);
   static const duration = Duration(seconds: 10);
@@ -482,13 +494,31 @@ class QaBalloonDensityLab extends StatefulWidget {
 
 class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
     with WidgetsBindingObserver {
-  late final _sequence = widget.cadence
-      ? QaCadencePhasePlan.sequence
-      : widget.architecture
-          ? QaDensityArchitecturePhase.sequence
-          : QaDensityWorkload.sequence.map((w) =>
-              QaDensityArchitecturePhase(w, QaDensityRenderPath.rebuild)).toList();
-  bool get _extended => widget.architecture || widget.cadence;
+  late final _sequence = widget.temporal
+      ? QaTemporalCadencePlan.sequence
+      : widget.cadence
+          ? QaCadencePhasePlan.sequence
+          : widget.architecture
+              ? QaDensityArchitecturePhase.sequence
+              : QaDensityWorkload.sequence.map((w) =>
+                  QaDensityArchitecturePhase(w, QaDensityRenderPath.rebuild)).toList();
+  bool get _nativeCadence => widget.cadence || widget.temporal;
+  bool get _extended => widget.architecture || _nativeCadence;
+  Duration get _measurement => widget.temporal
+      ? QaTemporalCadencePlan.measurement : QaBalloonDensityLab.duration;
+
+  // B20f keeps one scene alive across all observation windows of an epoch.
+  final _temporalWindows = <_TemporalReceiptWindow>[];
+  final _recoveryRecords = <Map<String, Object?>>[];
+  final _recoveryWall = Stopwatch();
+  int _temporalSceneGeneration = 0;
+  int _temporalOutsideReceipts = 0;
+  int _temporalReceiptsAfterFreeze = 0;
+  double _temporalMotionOffset = 0;
+  double? _temporalMotionStart;
+  Widget? _temporalArtwork;
+  _TemporalReceiptWindow? get _currentTemporalWindow =>
+      _temporalWindows.isEmpty ? null : _temporalWindows.last;
   static int _nextCadenceSession = 0;
   late final int _cadenceSession = ++_nextCadenceSession;
   bool _nativeRequested = false;
@@ -640,7 +670,7 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
       });
       _screenAwakeRequested = true;
       final awake = await _keepScreenAwake(true);
-      if (mounted && !_disposed && !_armingCancelled && widget.cadence) {
+      if (mounted && !_disposed && !_armingCancelled && _nativeCadence) {
         await _startNativeCadence();
       }
       // Disposal/interruption releases the request in channel order. Do not
@@ -663,7 +693,110 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
     }
     _displayStart = _display();
     _running = true;
-    _beginPhase();
+    if (widget.temporal) {
+      _beginTemporalWindow(continuous: false, remount: true);
+    } else {
+      _beginPhase();
+    }
+  }
+
+  /// Fresh evidence, same continuously animated scene within an epoch.
+  /// No widget rebuild or frame-request cancellation at window boundaries.
+  void _beginTemporalWindow({required bool continuous, bool remount = false}) {
+    if (!_running || _disposed) return;
+    final window = _TemporalReceiptWindow();
+    _temporalWindows.add(window);
+    _evidence = window.evidence;
+    _paired = ReleaseMotionStats();
+    _wall.reset();
+    _sceneBuilds = _artworkPaints = _transformBuilds = 0;
+    _temporalMotionStart = null;
+    _collect = continuous;
+    _measuring = false;
+    _draining = false;
+    if (!continuous) {
+      _originUs = null;
+      if (remount) {
+        _temporalSceneGeneration++;
+        _motion.value = 0;
+        _temporalArtwork = RepaintBoundary(child: CustomPaint(
+          key: const ValueKey('qa-temporal-painter'),
+          isComplex: true,
+          willChange: true,
+          painter: _DensityPainter(const QaDensityWorkload(1), 0, _gameState,
+              motion: _motion, onPaint: _recordArtworkPaint),
+          child: const SizedBox.expand(),
+        ));
+        setState(() {});
+      }
+      // Same-painter recovery resumes from the frozen phase of the motion.
+      _temporalMotionOffset = _motion.value;
+      _timer = Timer(QaTemporalCadencePlan.warmup, () {
+        if (!_running || _disposed) return;
+        _collect = true;
+        _armTemporalWatchdog();
+      });
+    } else {
+      _armTemporalWatchdog();
+    }
+    _schedule();
+  }
+
+  void _armTemporalWatchdog() {
+    _timer = Timer(const Duration(seconds: 5), () {
+      if (!_measuring) _interrupt('noMeasurementCallback');
+    });
+  }
+
+  void _endTemporalWindow() {
+    if (!_running || _disposed || _draining || !_measuring) return;
+    unawaited(_markNativeCadence(false));
+    _wall.stop();
+    _measuring = false;
+    final endsEpoch = QaTemporalCadencePlan.endsEpoch(_index);
+    _savePhase('durationReached');
+    if (!endsEpoch) {
+      _index++;
+      // The outstanding scheduled callback and painter both stay alive.
+      _beginTemporalWindow(continuous: true);
+      return;
+    }
+    _cancelRequests();
+    _draining = true;
+    if (_index == _sequence.length - 1) {
+      _timer = Timer(QaTemporalCadencePlan.drain,
+          () => unawaited(_finish('complete')));
+      return;
+    }
+    _recoveryWall.reset();
+    _recoveryWall.start();
+    final afterIndex = _index;
+    _index++;
+    _timer = Timer(QaTemporalCadencePlan.recovery, () {
+      if (!_running || _disposed) return;
+      _recordRecovery(afterIndex, 'durationReached');
+      _beginTemporalWindow(continuous: false,
+          remount: QaTemporalCadencePlan.epoch(_index) == 2);
+    });
+  }
+
+  void _recordRecovery(int afterIndex, String reason) {
+    if (!_recoveryWall.isRunning) return;
+    _recoveryWall.stop();
+    _recoveryRecords.add({
+      'afterSequenceIndex': afterIndex,
+      'nextIntervention': QaTemporalCadencePlan.intervention(
+          QaTemporalCadencePlan.epoch(afterIndex + 1)),
+      'plannedMilliseconds': QaTemporalCadencePlan.recovery.inMilliseconds,
+      'wallElapsedMicros': _recoveryWall.elapsedMicroseconds,
+      'captureReason': reason,
+    });
+  }
+
+  void _freezeTemporalWindows() {
+    for (final window in _temporalWindows) {
+      window.freeze();
+    }
   }
 
   void _beginPhase() {
@@ -705,20 +838,28 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
     final stamp = scheduler.currentSystemFrameTimeStamp.inMicroseconds;
     _originUs ??= stamp;
     if (_collect && !_measuring) {
-      if (widget.cadence) _timer?.cancel();
+      if (_nativeCadence) _timer?.cancel();
       _measuring = true;
-      if (widget.cadence) unawaited(_markNativeCadence(true));
+      if (_nativeCadence) unawaited(_markNativeCadence(true));
       _wall.start();
-      WidgetsBinding.instance.addTimingsCallback(_onTimings);
-      _listening = true;
-      _timer = Timer(QaBalloonDensityLab.duration, _endMeasurement);
+      if (!_listening) {
+        WidgetsBinding.instance.addTimingsCallback(_onTimings);
+        _listening = true;
+      }
+      _timer = Timer(_measurement,
+          widget.temporal ? _endTemporalWindow : _endMeasurement);
     }
+    final seconds = (stamp - _originUs!) / 1e6 +
+        (widget.temporal ? _temporalMotionOffset : 0.0);
     if (_measuring) {
       _paired!.observe(stamp);
-      _evidence!.observe(stamp,
-          scheduler.platformDispatcher.frameData.frameNumber);
+      final frameNumber = scheduler.platformDispatcher.frameData.frameNumber;
+      if (widget.temporal) {
+        _temporalMotionStart ??= seconds;
+        _currentTemporalWindow!.recordFrameNumber(frameNumber);
+      }
+      _evidence!.observe(stamp, frameNumber);
     }
-    final seconds = (stamp - _originUs!) / 1e6;
     if (_sequence[_index].path == QaDensityRenderPath.rebuild) {
       setState(() => _seconds = seconds);
     } else {
@@ -728,6 +869,27 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
   }
 
   void _onTimings(List<FrameTiming> timings) {
+    if (widget.temporal) {
+      for (final timing in timings) {
+        _TemporalReceiptWindow? owner;
+        for (final window in _temporalWindows.reversed) {
+          if (window.contains(timing.frameNumber)) {
+            owner = window;
+            break;
+          }
+        }
+        if (owner == null) {
+          _temporalOutsideReceipts++;
+        } else if (owner.evidence.ownership.isFrozen) {
+          _temporalReceiptsAfterFreeze++;
+        } else {
+          // Range selects the candidate window; the existing tracker still
+          // requires exact frame-number registration before accepting it.
+          owner.evidence.accept(timing);
+        }
+      }
+      return;
+    }
     final evidence = _evidence;
     if (evidence == null) return;
     for (final timing in timings) {
@@ -775,11 +937,15 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
   void _savePhase(String reason) {
     final evidence = _evidence!;
     final paired = _paired!;
-    evidence.ownership.freeze();
-    _removeListener();
+    if (widget.temporal) {
+      evidence.ownership.seal();
+    } else {
+      evidence.ownership.freeze();
+      _removeListener();
+    }
     final phase = _sequence[_index];
     final workload = phase.workload;
-    _results.add({
+    final record = <String, Object?>{
       'sequenceIndex': _index,
       'workload': workload.label,
       'balloonCount': workload.count,
@@ -788,6 +954,15 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
       if (widget.cadence) ...{
         'blockIndex': _index ~/ 3,
         'positionInBlock': _index % 3,
+      },
+      if (widget.temporal) ...{
+        'epochIndex': QaTemporalCadencePlan.epoch(_index),
+        'windowInEpoch': _index % QaTemporalCadencePlan.windowsPerEpoch,
+        'intervention': QaTemporalCadencePlan.intervention(
+            QaTemporalCadencePlan.epoch(_index)),
+        'sceneGeneration': _temporalSceneGeneration,
+        'motionSecondsAtFirstMeasuredCallback': _temporalMotionStart,
+        'motionSecondsAtLastCallback': _motion.value,
       },
       if (_extended) ...{
         'renderPath': phase.path.name,
@@ -815,15 +990,23 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
         'worstWallUs': paired.worstWallUs,
         'worstEngineUs': paired.worstEngineUs,
       },
-      'evidence': evidence.report,
-    });
+      if (!widget.temporal) 'evidence': evidence.report,
+    };
+    _results.add(record);
+    if (widget.temporal) {
+      final window = _currentTemporalWindow!;
+      window.seal(record);
+    }
     _evidence = null;
     _paired = null;
   }
 
   void _interrupt(String reason) {
     if (!_running || _disposed || _finishing) return;
-    if (widget.cadence && _measuring) unawaited(_markNativeCadence(false));
+    if (_nativeCadence && _measuring) unawaited(_markNativeCadence(false));
+    if (widget.temporal && _recoveryWall.isRunning) {
+      _recordRecovery(_index - 1, reason);
+    }
     _cancelRequests();
     if (_evidence != null) _savePhase(reason);
     unawaited(_finish(reason));
@@ -835,8 +1018,9 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
     _releaseScreenAwake();
     _cancelRequests();
     _removeListener();
+    if (widget.temporal) _freezeTemporalWindows();
     final displayEnd = _display();
-    final nativeCadence = widget.cadence ? await _finishNativeCadence() : null;
+    final nativeCadence = _nativeCadence ? await _finishNativeCadence() : null;
     if (!mounted || _disposed) return;
     Map<String, Object?> surface = const {'observedSurface': 'unverified'};
     try {
@@ -848,27 +1032,43 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
     if (!mounted || _disposed) return;
     final json = const JsonEncoder.withIndent('  ').convert({
       'schemaVersion': 1,
-      'reportType': widget.cadence ? 'balloonFrameCadenceLab'
-          : widget.architecture
-              ? 'balloonRepaintArchitectureLab' : 'balloonDensityOverlapLab',
+      'reportType': widget.temporal ? 'balloonTemporalCadenceLab'
+          : widget.cadence ? 'balloonFrameCadenceLab'
+              : widget.architecture
+                  ? 'balloonRepaintArchitectureLab' : 'balloonDensityOverlapLab',
       'captureReason': reason,
       'plannedPhases': _sequence.length,
       'recordedPhases': _results.length,
       'warmupMilliseconds': QaBalloonDensityLab.warmup.inMilliseconds,
-      'measurementMilliseconds': QaBalloonDensityLab.duration.inMilliseconds,
+      'measurementMilliseconds': _measurement.inMilliseconds,
       'drainMilliseconds': QaBalloonDensityLab.drain.inMilliseconds,
       'scope': 'independent graphics route; callbacks and owned Flutter timings, not physical presentation',
       'artwork': 'BalloonPainter control, standard balloons, world 1, streak 0',
       'motion': 'shared vertical triangular translation',
       'speedLogicalPxPerSecond': QaDensityWorkload.speed,
       'amplitudeLogicalPx': QaDensityWorkload.amplitude,
-      'renderPath': widget.cadence ? 'painterSignal in every phase'
+      'renderPath': _nativeCadence ? 'painterSignal in every phase'
           : widget.architecture
               ? 'per-phase rebuild, painterSignal or retainedTransform'
               : 'continuous widget rebuild and repaint in every phase',
-      if (widget.cadence) ...{
+      if (widget.temporal) ...{
+        'epochs': QaTemporalCadencePlan.epochCount,
+        'windowsPerEpoch': QaTemporalCadencePlan.windowsPerEpoch,
+        'interventionOrder': ['initial', 'pauseResumeSamePainter', 'pauseRemountPainter'],
+        'recoveryIntervals': _recoveryRecords,
+        'measurementWarmupPolicy': '2s per epoch; none between its windows',
+        'receiptPolicy': '1.5s asynchronous Flutter drain per window; '
+            'animation not stopped within epoch; interrupted runs freeze immediately',
+        'intervalPolicy': 'callback intervals within each window; '
+            'cross-window intervals excluded',
+        'outsideFlutterTimingReceiptCount': _temporalOutsideReceipts,
+        'flutterReceiptsAfterWindowFreezeCount': _temporalReceiptsAfterFreeze,
+        'restartScope': 'painter subtree remount and motion clock reset; '
+            'same Activity, Flutter engine and process; fixed intervention order',
+      },
+      if (_nativeCadence) ...{
         'screenAwakeConfirmedAtStart': _screenAwakeConfirmed,
-        'blockOrder': QaCadencePhasePlan.blocks,
+        if (widget.cadence) 'blockOrder': QaCadencePhasePlan.blocks,
         'nativeWindowStartStatus': _nativeStartStatus,
         'nativeWindowEvidence': nativeCadence,
         'nativeTimingScope': 'host Window FrameMetrics intended-vsync intervals '
@@ -928,6 +1128,8 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
     _cancelNativeCadence();
     _cancelRequests();
     _evidence?.ownership.freeze();
+    _freezeTemporalWindows();
+    _recoveryWall.stop();
     _removeListener();
     _motion.dispose();
     if (QaBenchmarkFlags.enabled) {
@@ -947,7 +1149,8 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
     final report = _report;
     if (report != null) {
       return Scaffold(
-        appBar: AppBar(title: Text(widget.cadence ? 'FRAME CADENCE REPORT'
+        appBar: AppBar(title: Text(widget.temporal ? 'TEMPORAL CADENCE REPORT'
+            : widget.cadence ? 'FRAME CADENCE REPORT'
             : widget.architecture
                 ? 'REPAINT ARCHITECTURE REPORT' : 'BALLOON DENSITY REPORT')),
         body: SafeArea(child: Column(children: [
@@ -981,8 +1184,9 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
         key: const ValueKey('qa-density-active'),
         color: const Color(0xFF102238),
         child: KeyedSubtree(
-          key: ValueKey(index),
-          child: phase.path == QaDensityRenderPath.retainedTransform
+          key: ValueKey(widget.temporal ? _temporalSceneGeneration : index),
+          child: widget.temporal ? _temporalArtwork!
+              : phase.path == QaDensityRenderPath.retainedTransform
               ? QaRetainedDensityScene(
                   workload: phase.workload, motion: _motion,
                   gameState: _gameState, onArtworkPaint: _recordArtworkPaint,
@@ -1000,13 +1204,19 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
       );
     }
     return Scaffold(
-      appBar: AppBar(title: Text(widget.cadence ? 'FRAME CADENCE LAB'
+      appBar: AppBar(title: Text(widget.temporal ? 'TEMPORAL CADENCE LAB'
+          : widget.cadence ? 'FRAME CADENCE LAB'
           : widget.architecture
               ? 'REPAINT ARCHITECTURE LAB' : 'BALLOON DENSITY LAB')),
       body: SafeArea(child: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          if (widget.cadence)
+          if (widget.temporal)
+            const Text('One balloon, three continuous 90s measurement epochs. '
+                'Each has six 15s windows and a 2s warmup. Two 20s recovery '
+                'pauses: resume same painter, then remount painter. '
+                'Stay foreground; no taps. About 5m 18s.')
+          else if (widget.cadence)
             const Text('18 automatic phases: empty, one and six separated '
                 'balloons in all six orders. Same painter signal in every phase. '
                 '2s warmup, 10s measurement, 1.5s drain. Keep foreground; no taps.')
@@ -1023,7 +1233,8 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
           ElevatedButton(
             key: const ValueKey('qa-density-start'),
             onPressed: _arming ? null : _start,
-            child: Text(widget.cadence ? 'START AUTOMATIC CADENCE LAB'
+            child: Text(widget.temporal ? 'START AUTOMATIC TEMPORAL LAB'
+                : widget.cadence ? 'START AUTOMATIC CADENCE LAB'
                 : widget.architecture
                     ? 'START AUTOMATIC ARCHITECTURE LAB' : 'START AUTOMATIC DENSITY LAB'),
           ),
@@ -1032,6 +1243,39 @@ class _QaBalloonDensityLabState extends State<QaBalloonDensityLab>
         ],
       )),
     );
+  }
+}
+
+/// A bounded window of exact registered engine-frame timings. Routing
+/// uses only observed engine-frame-number bounds, never clock correlation.
+class _TemporalReceiptWindow {
+  final evidence = QaGraphicsProbeEvidence();
+  int? _firstFrame;
+  int? _lastFrame;
+  Timer? _drain;
+  Map<String, Object?>? _report;
+
+  void recordFrameNumber(int number) {
+    if (number < 0) return;
+    _firstFrame ??= number;
+    if (_lastFrame == null || number > _lastFrame!) _lastFrame = number;
+  }
+
+  bool contains(int number) => _firstFrame != null &&
+      number >= _firstFrame! && number <= _lastFrame!;
+
+  void seal(Map<String, Object?> report) {
+    _report = report;
+    evidence.ownership.seal();
+    _drain = Timer(QaTemporalCadencePlan.drain, freeze);
+  }
+
+  void freeze() {
+    _drain?.cancel();
+    _drain = null;
+    evidence.ownership.freeze();
+    final report = _report;
+    if (report != null) report['evidence'] = evidence.report;
   }
 }
 

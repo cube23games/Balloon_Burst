@@ -64,6 +64,25 @@ public final class QaCadenceWindowEvidenceTest {
         check("interrupted".equals(rows.get(3).get("status")), "implicit close");
         check(!e.open(4, ms(550), null), "post-freeze mark rejected");
         check(value(e.snapshot(), "rejectedMarkCount") == 3, "frozen evidence immutable");
+        // Equal high-water, backward arrival, repeated older timestamp,
+        // and subsequent increase are distinct cases.
+        QaCadenceWindowEvidence duplicates = new QaCadenceWindowEvidence();
+        check(duplicates.open(0, ms(100), 0), "classification window");
+        for (long stamp : new long[] {110, 110, 105, 105, 110, 130}) {
+            duplicates.record(ms(stamp), ms(1), ms(16), 0);
+        }
+        check(duplicates.close(0, ms(150), 0), "classification close");
+        duplicates.freeze(ms(160), 0);
+        Map<String, Object> classified = phases(duplicates.snapshot()).get(0);
+        check(value(classified, "sampleCount") == 6, "all receipts retained");
+        check(value(classified, "increasingTimestampCount") == 2, "increasing markers");
+        check(value(classified, "nonIncreasingTimestampCount") == 4, "legacy aggregate");
+        check(value(classified, "equalToHighWaterCount") == 2, "equal high water");
+        check(value(classified, "belowHighWaterCount") == 2, "below high water");
+        check(value(classified, "equalToPreviousReceiptCount") == 2, "consecutive equal");
+        check(value(classified, "backwardFromPreviousReceiptCount") == 1, "one backward arrival");
+        check(value(classified, "gapCount") == 1, "no gaps assigned to stale receipts");
+        check(value(classified, "worstGapUs") == 20_000, "gap from prior high water");
         System.out.println("QA cadence native evidence tests passed");
     }
 }

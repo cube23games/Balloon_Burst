@@ -110,6 +110,11 @@ public final class QaCadenceWindowEvidence {
         long firstNs;
         long lastNs;
         long nonIncreasing;
+        long equalToHighWater;
+        long belowHighWater;
+        long previousReceiptNs;
+        long equalToPreviousReceipt;
+        long backwardFromPreviousReceipt;
         long gapCount;
         long gapsOver16700;
         long gapsOver33333;
@@ -140,10 +145,20 @@ public final class QaCadenceWindowEvidence {
                 validDeadlines++;
                 if (total >= deadline) missedDeadlines++;
             }
+            // Separate consecutive equal/backward arrivals from the
+            // high-water filter used for cadence gaps. Neither implies
+            // duplicate *physical frames* or a known frame identity.
+            if (previousReceiptNs != 0) {
+                if (stamp == previousReceiptNs) equalToPreviousReceipt++;
+                if (stamp < previousReceiptNs) backwardFromPreviousReceipt++;
+            }
+            previousReceiptNs = stamp;
             if (lastNs == 0) {
                 firstNs = lastNs = stamp;
             } else if (stamp <= lastNs) {
                 nonIncreasing++;
+                if (stamp == lastNs) equalToHighWater++;
+                else belowHighWater++;
             } else {
                 long gap = stamp - lastNs;
                 lastNs = stamp;
@@ -170,6 +185,11 @@ public final class QaCadenceWindowEvidence {
             out.put("firstIntendedVsyncNs", samples > 0 ? firstNs : null);
             out.put("lastIncreasingIntendedVsyncNs", samples > 0 ? lastNs : null);
             out.put("nonIncreasingTimestampCount", nonIncreasing);
+            out.put("equalToHighWaterCount", equalToHighWater);
+            out.put("belowHighWaterCount", belowHighWater);
+            out.put("equalToPreviousReceiptCount", equalToPreviousReceipt);
+            out.put("backwardFromPreviousReceiptCount", backwardFromPreviousReceipt);
+            out.put("increasingTimestampCount", samples == 0 ? 0L : gapCount + 1);
             out.put("gapCount", gapCount);
             out.put("gapsOver16_7Ms", gapsOver16700);
             out.put("gapsOver33_333Ms", gapsOver33333);
