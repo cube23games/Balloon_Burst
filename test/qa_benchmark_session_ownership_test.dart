@@ -1867,6 +1867,86 @@ void main() {
       expect(probe.ownership.reportFields['allRegisteredMatched'], isTrue);
     });
 
+    test('callback-only graphics evidence never registers engine frames', () {
+      final probe = QaGraphicsProbeEvidence();
+      probe.observe(1000000, -1, registerTiming: false);
+      probe.observe(1033333, -1, registerTiming: false);
+      probe.ownership.seal();
+      probe.ownership.freeze();
+      expect(probe.callbacks, 2);
+      expect(probe.gaps.samples, 1);
+      expect(probe.ownership.reportFields['registeredFrames'], 0);
+      expect(probe.ownership.reportFields['invalidRegistrations'], 0);
+      expect(probe.timings.samples, 0);
+    });
+
+    testWidgets('cadence parity excludes warmup and gates owned timings', (tester) async {
+      const channel = MethodChannel('com.cube23.balloonburst/lifecycle');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final awake = <bool>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'setQaLabKeepScreenOn') {
+          awake.add(call.arguments as bool);
+          return true;
+        }
+        if (call.method == 'getQaRenderSurface') {
+          return <String, Object>{'observedSurface': 'textureView'};
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final navigator = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(routeHost(navigator));
+      for (final instrumented in [false, true]) {
+        navigator.currentState!.push<void>(MaterialPageRoute<void>(
+            builder: (_) => const QaGraphicsProbeScreen()));
+        await tester.pumpAndSettle();
+        final start = find.byKey(ValueKey(instrumented
+            ? 'qa-parity-instrumented' : 'qa-parity-minimal'));
+        await tester.ensureVisible(start);
+        await tester.pump();
+        await tester.tap(start);
+        await tester.pump();
+        await tester.pump();
+        expect(find.byKey(const ValueKey('qa-graphics-active')), findsOneWidget);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pump(const Duration(milliseconds: 20));
+        await tester.pump(const Duration(milliseconds: 20));
+        final report = find.byKey(const ValueKey('qa-graphics-report-json'));
+        await tester.pump(const Duration(seconds: 89));
+        expect(report, findsNothing);
+        await tester.pump(const Duration(seconds: 2));
+        await tester.pump(QaGraphicsProbeScreen.drain);
+        await tester.pump();
+        await tester.pump();
+        expect(report, findsOneWidget);
+        final json = jsonDecode(tester.widget<SelectableText>(report).data!)
+            as Map<String, dynamic>;
+        expect(json['reportType'], 'cadenceParityLab');
+        expect(json['captureReason'], 'durationReached');
+        expect(json['requestedDurationMilliseconds'], 90000);
+        expect(json['warmupMilliseconds'], 2000);
+        expect(json['instrumentation'], instrumented ? 'frameTimings' : 'callbackOnly');
+        expect(json['screenAwakeConfirmedAtStart'], true);
+        expect(json['physicalPresentationVerified'], false);
+        expect(json['evidence']['callbackCount'], greaterThan(1));
+        expect(json['evidence']['frameOwnership']['receiptFrozen'], true);
+        if (!instrumented) {
+          expect(json['evidence']['frameOwnership']['registeredFrames'], 0);
+          expect(json['evidence']['ownedTimingSampleCount'], 0);
+        }
+        expect(json['measuredPaintCount'], greaterThan(0));
+        await tester.tap(find.text('RETURN TO MENU'));
+        await tester.pumpAndSettle();
+      }
+      expect(awake, [true, false, true, false]);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
+      await expectStorageUnchanged();
+    });
+
     testWidgets('native graphics launch is single-flight and does not start Flutter probe',
         (tester) async {
       const channel = MethodChannel('com.cube23.balloonburst/lifecycle');

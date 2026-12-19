@@ -40,10 +40,10 @@ class QaGraphicsProbeEvidence {
   int? _firstUs;
   int? _lastUs;
 
-  void observe(int timestampUs, int engineFrameNumber) {
+  void observe(int timestampUs, int engineFrameNumber, {bool registerTiming = true}) {
     if (ownership.isSealed) return;
     callbacks++;
-    ownership.registerFrame(engineFrameNumber);
+    if (registerTiming) ownership.registerFrame(engineFrameNumber);
     final previous = _lastUs;
     if (previous != null && timestampUs <= previous) {
       nonIncreasingTimestamps++;
@@ -93,6 +93,8 @@ class QaGraphicsProbeScreen extends StatefulWidget {
 
   static const duration = Duration(seconds: 10);
   static const drain = Duration(milliseconds: 1500);
+  static const parityWarmup = Duration(seconds: 2);
+  static const parityDuration = Duration(seconds: 90);
 
   @override
   State<QaGraphicsProbeScreen> createState() => _QaGraphicsProbeScreenState();
@@ -117,6 +119,16 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
   bool _temporalOpen = false;
   int? _firstFrameUs;
   double _position = 0;
+  bool _parity = false;
+  bool _parityInstrumented = false;
+  bool _parityAwakeRequested = false;
+  bool _parityAwakeConfirmed = false;
+  bool _parityArmingCancelled = false;
+  int? _parityOriginUs;
+  Timer? _parityWatchdog;
+  final _parityMotion = ValueNotifier<double>(0);
+  final _parityPairs = ReleaseMotionStats();
+  int _parityPaints = 0;
   Map<String, Object?>? _displayStart;
   String? _reportJson;
 
@@ -184,6 +196,48 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
     });
   }
 
+  Future<bool> _parityAwake(bool enabled) async {
+    try {
+      return await const MethodChannel('com.cube23.balloonburst/lifecycle')
+          .invokeMethod<bool>('setQaLabKeepScreenOn', enabled)
+          .timeout(const Duration(seconds: 2)) == true;
+    } catch (_) { return false; }
+  }
+
+  void _releaseParityAwake() {
+    if (!_parityAwakeRequested) return;
+    _parityAwakeRequested = false;
+    unawaited(_parityAwake(false));
+  }
+
+  Future<void> _startParity(bool instrumented) async {
+    if (!QaBenchmarkFlags.enabled || _started || _closing || _nativeLaunching ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        ModalRoute.of(context)?.animation?.status != AnimationStatus.completed) return;
+    setState(() => _nativeLaunching = true);
+    _parityAwakeRequested = true;
+    _parityArmingCancelled = false;
+    final awake = await _parityAwake(true);
+    if (!mounted || _closing) return;
+    _nativeLaunching = false;
+    if (_parityArmingCancelled ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      _releaseParityAwake();
+      setState(() {});
+      return;
+    }
+    _parity = true;
+    _parityInstrumented = instrumented;
+    _parityAwakeConfirmed = awake;
+    _mode = QaGraphicsProbeMode.animated;
+    _start();
+    if (!_started) {
+      _parity = false;
+      _releaseParityAwake();
+      setState(() {});
+    }
+  }
+
   void _start() {
     if (!QaBenchmarkFlags.enabled || _started || _closing || _nativeLaunching ||
         ModalRoute.of(context)?.isCurrent != true ||
@@ -195,8 +249,14 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
     _displayStart = _display();
     _started = true;
     _measuring = true;
-    WidgetsBinding.instance.addTimingsCallback(_onTimings);
-    _listening = true;
+    if (!_parity) {
+      WidgetsBinding.instance.addTimingsCallback(_onTimings);
+      _listening = true;
+    } else {
+      _parityWatchdog = Timer(const Duration(seconds: 7), () {
+        if (_firstFrameUs == null) _stop('noMeasurementCallback');
+      });
+    }
     // Start scene replaces the setup UI. The first callback is registered
     // before this frame is built; idle requests no subsequent probe frame.
     setState(() {});
@@ -213,6 +273,30 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
     if (!_measuring || _closing || !mounted) return;
     final scheduler = SchedulerBinding.instance;
     final timestampUs = scheduler.currentSystemFrameTimeStamp.inMicroseconds;
+    if (_parity) {
+      _parityOriginUs ??= timestampUs;
+      final elapsed = timestampUs - _parityOriginUs!;
+      if (elapsed >= QaGraphicsProbeScreen.parityWarmup.inMicroseconds) {
+        if (_firstFrameUs == null) {
+          _firstFrameUs = timestampUs;
+          _parityWatchdog?.cancel();
+          _wall.start();
+          if (_parityInstrumented) {
+            WidgetsBinding.instance.addTimingsCallback(_onTimings);
+            _listening = true;
+          }
+          _stopTimer = Timer(QaGraphicsProbeScreen.parityDuration,
+              () => _stop('durationReached'));
+        }
+        _parityPairs.observe(timestampUs);
+        _evidence.observe(timestampUs,
+            _parityInstrumented ? scheduler.platformDispatcher.frameData.frameNumber : -1,
+            registerTiming: _parityInstrumented);
+      }
+      _parityMotion.value = elapsed / 1e6;
+      _schedule();
+      return;
+    }
     if (_firstFrameUs == null) {
       _firstFrameUs = timestampUs;
       _wall.start();
@@ -242,6 +326,8 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
     }
     _stopTimer?.cancel();
     _stopTimer = null;
+    _parityWatchdog?.cancel();
+    _parityWatchdog = null;
     _measuring = false;
     _wall.stop();
   }
@@ -256,6 +342,7 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
     if (!_measuring || !mounted || _closing) return;
     _cancelRequests();
     _evidence.ownership.seal();
+    _releaseParityAwake();
     final endDisplay = _display();
     final wallUs = _wall.elapsedMicroseconds;
     // No report or drain overlay is painted during receipt collection.
@@ -276,11 +363,33 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
       if (!mounted || _closing) return;
       final json = const JsonEncoder.withIndent('  ').convert({
         'schemaVersion': 1,
-        'reportType': 'independentGraphicsProbe',
+        'reportType': _parity ? 'cadenceParityLab' : 'independentGraphicsProbe',
         'mode': _mode.name,
         'captureReason': reason,
-        'requestedDurationMilliseconds':
-            QaGraphicsProbeScreen.duration.inMilliseconds,
+        'requestedDurationMilliseconds': (_parity
+            ? QaGraphicsProbeScreen.parityDuration
+            : QaGraphicsProbeScreen.duration).inMilliseconds,
+        if (_parity) ...{
+          'platformPath': 'flutterPainterSignal',
+          'instrumentation': _parityInstrumented ? 'frameTimings' : 'callbackOnly',
+          'warmupMilliseconds': QaGraphicsProbeScreen.parityWarmup.inMilliseconds,
+          'workload': 'whiteCircleVerticalTriangle',
+          'radiusLogicalPx': 18,
+          'amplitudeLogicalPx': 48,
+          'speedLogicalPxPerSecond': 120,
+          'screenAwakeConfirmedAtStart': _parityAwakeConfirmed,
+          'physicalPresentationVerified': false,
+          'measuredPaintCount': _parityPaints,
+          'pairedCallbackIntervals': {
+            'pairs': _parityPairs.pairs,
+            'invalidPairs': _parityPairs.invalidPairs,
+            'wallHitches': _parityPairs.wallOnly + _parityPairs.both,
+            'scheduledHitches': _parityPairs.engineOnly + _parityPairs.both,
+            'hitchThresholdUs': ReleaseMotionStats.hitchUs,
+            'worstWallUs': _parityPairs.worstWallUs,
+            'worstScheduledUs': _parityPairs.worstEngineUs,
+          },
+        },
         'wallElapsedMicros': wallUs,
         'configuredDrainMilliseconds':
             QaGraphicsProbeScreen.drain.inMilliseconds,
@@ -305,6 +414,10 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed && _parityAwakeRequested && !_started) {
+      _parityArmingCancelled = true;
+      _releaseParityAwake();
+    }
     if (state != AppLifecycleState.resumed && _measuring) {
       _stop('lifecycleInterrupted');
     }
@@ -315,6 +428,7 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
     _closing = true;
     _cancelRequests();
     _drainTimer?.cancel();
+    _releaseParityAwake();
     _evidence.ownership.freeze();
     _removeTimingListener();
   }
@@ -326,6 +440,7 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
       WidgetsBinding.instance.removeObserver(this);
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     }
+    _parityMotion.dispose();
     super.dispose();
   }
 
@@ -351,7 +466,7 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
       },
       child: json != null
           ? Scaffold(
-              appBar: AppBar(title: const Text('QA GRAPHICS REPORT')),
+              appBar: AppBar(title: Text(_parity ? 'CADENCE PARITY REPORT' : 'QA GRAPHICS REPORT')),
               body: SafeArea(child: Column(children: [
                 Expanded(child: SingleChildScrollView(
                   padding: const EdgeInsets.all(12),
@@ -384,7 +499,14 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
               ? ColoredBox(
                   key: const ValueKey('qa-graphics-active'),
                   color: const Color(0xFF102238),
-                  child: _mode == QaGraphicsProbeMode.animated
+                  child: _parity
+                      ? RepaintBoundary(child: CustomPaint(
+                          painter: _ParityCirclePainter(_parityMotion, () {
+                            if (_measuring && _firstFrameUs != null) _parityPaints++;
+                          }),
+                          child: const SizedBox.expand(),
+                        ))
+                      : _mode == QaGraphicsProbeMode.animated
                       ? CustomPaint(
                           key: const ValueKey('qa-graphics-circle'),
                           painter: _CirclePainter(_position),
@@ -446,11 +568,44 @@ class _QaGraphicsProbeScreenState extends State<QaGraphicsProbeScreen>
                         onPressed: _nativeLaunching ? null : _launchNative,
                         child: const Text('OPEN NATIVE ANDROID PROBE'),
                       ),
+                      const Text('Cadence parity: 2s warmup + 90s moving circle. '
+                          'Native parity modes are inside the native probe.'),
+                      ElevatedButton(
+                        key: const ValueKey('qa-parity-minimal'),
+                        onPressed: _nativeLaunching ? null : () => _startParity(false),
+                        child: const Text('FLUTTER PARITY — CALLBACK ONLY'),
+                      ),
+                      ElevatedButton(
+                        key: const ValueKey('qa-parity-instrumented'),
+                        onPressed: _nativeLaunching ? null : () => _startParity(true),
+                        child: const Text('FLUTTER PARITY — FRAME TIMINGS'),
+                      ),
                     ],
                   )),
                 ),
     );
   }
+}
+
+/// B20g matching native geometry; continuous triangle, no wrap jump.
+class _ParityCirclePainter extends CustomPainter {
+  _ParityCirclePainter(this.motion, this.onPaint) : super(repaint: motion);
+  final ValueListenable<double> motion;
+  final VoidCallback onPaint;
+  final Paint _paint = Paint()..color = Colors.white;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final phase = (motion.value % 1.6) / 0.8;
+    final triangle = phase <= 1 ? phase : 2 - phase;
+    canvas.drawCircle(Offset(size.width / 2, size.height / 2 - 48 + 96 * triangle),
+        18, _paint);
+    onPaint();
+  }
+
+  @override
+  bool shouldRepaint(covariant _ParityCirclePainter oldDelegate) =>
+      motion != oldDelegate.motion;
 }
 
 class _CirclePainter extends CustomPainter {

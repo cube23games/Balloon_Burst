@@ -40,6 +40,34 @@ class QaNativeGraphicsActivity : Activity() {
     private val choreographer by lazy { Choreographer.getInstance() }
     private var view: Scene? = null
     private var mode = ""
+    private val parity get() = mode == "parityMinimal" || mode == "parityInstrumented"
+    private val parityInstrumented get() = mode == "parityInstrumented"
+    private var parityOriginNs = -1L
+    private var previousWallUs = -1L
+    private var previousScheduledUs = -1L
+    private var pairedCount = 0L
+    private var pairedInvalid = 0L
+    private var pairedWallHitches = 0L
+    private var pairedScheduledHitches = 0L
+    private var pairedWorstWallUs = 0L
+    private var pairedWorstScheduledUs = 0L
+    private fun recordParityPair(scheduledUs: Long, wallUs: Long) {
+        if (previousWallUs >= 0 && previousScheduledUs >= 0) {
+            val wallGap = wallUs - previousWallUs
+            val scheduledGap = scheduledUs - previousScheduledUs
+            if (wallGap <= 0 || scheduledGap <= 0) {
+                pairedInvalid++
+            } else {
+                pairedCount++
+                if (wallGap >= 35715L) pairedWallHitches++
+                if (scheduledGap >= 35715L) pairedScheduledHitches++
+                pairedWorstWallUs = maxOf(pairedWorstWallUs, wallGap)
+                pairedWorstScheduledUs = maxOf(pairedWorstScheduledUs, scheduledGap)
+            }
+        }
+        previousWallUs = wallUs
+        previousScheduledUs = scheduledUs
+    }
     private var running = false
     private var draining = false
     private var firstNs = -1L
@@ -67,12 +95,28 @@ class QaNativeGraphicsActivity : Activity() {
     private val frame = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (!running) return
+            if (parity) {
+                if (parityOriginNs < 0) parityOriginNs = frameTimeNanos
+                val elapsed = frameTimeNanos - parityOriginNs
+                if (elapsed >= 2000000000L) {
+                    recordParityPair(frameTimeNanos / 1000L, System.nanoTime() / 1000L)
+                }
+                view?.let {
+                    val phase = (elapsed % 1600000000L) / 800000000.0
+                    it.position = (if (phase <= 1.0) phase else 2.0 - phase).toFloat()
+                    it.invalidate()
+                }
+                if (elapsed < 2000000000L) {
+                    choreographer.postFrameCallback(this)
+                    return
+                }
+            }
             if (firstNs < 0) {
                 firstNs = frameTimeNanos
                 wallStartNs = System.nanoTime()
                 metrics?.open(frameTimeNanos)
                 main.removeCallbacks(watchdog)
-                main.postDelayed(stopTask, 10000)
+                main.postDelayed(stopTask, if (parity) 90000L else 10000L)
                 traceMark("TJ45B12_native_start")
             }
             callbacks++
@@ -95,7 +139,7 @@ class QaNativeGraphicsActivity : Activity() {
                 }
             }
             lastNs = frameTimeNanos
-            view?.let {
+            if (!parity) view?.let {
                 if (mode == "animated") {
                     it.position = ((frameTimeNanos - firstNs) % 2000000000L) / 2000000000f
                 }
@@ -131,6 +175,11 @@ class QaNativeGraphicsActivity : Activity() {
         button(layout, "STATIC — IDLE") { start("idle") }
         button(layout, "STATIC — CONTINUOUS INVALIDATION") { start("scheduled") }
         button(layout, "ANIMATED — ONE MOVING CIRCLE") { start("animated") }
+        layout.addView(TextView(this).apply {
+            text = "Cadence parity: 2s warmup + 90s moving circle, matched Flutter geometry."
+        })
+        button(layout, "NATIVE PARITY — CALLBACK ONLY") { start("parityMinimal") }
+        button(layout, "NATIVE PARITY — FRAME METRICS") { start("parityInstrumented") }
         button(layout, "RETURN TO FLUTTER PROBE") { finish() }
     }
 
@@ -204,8 +253,10 @@ class QaNativeGraphicsActivity : Activity() {
         setContentView(scene)
         immersive()
         startEnvironment = environment()
-        metrics = NativeMetrics(window).also { it.attach() }
-        main.postDelayed(watchdog, 5000)
+        if (!parity || parityInstrumented) {
+            metrics = NativeMetrics(window).also { it.attach() }
+        }
+        main.postDelayed(watchdog, if (parity) 7000L else 5000L)
         choreographer.postFrameCallback(frame)
     }
 
@@ -228,10 +279,30 @@ class QaNativeGraphicsActivity : Activity() {
             metrics = null
             val json = JSONObject().apply {
                 put("schemaVersion", 1)
-                put("reportType", "nativeAndroidGraphicsProbe")
+                put("reportType", if (parity) "cadenceParityLab" else "nativeAndroidGraphicsProbe")
                 put("mode", mode)
                 put("captureReason", reason)
-                put("requestedDurationMilliseconds", 10000)
+                put("requestedDurationMilliseconds", if (parity) 90000 else 10000)
+                if (parity) {
+                    put("platformPath", "nativeAndroidViewCanvas")
+                    put("instrumentation", if (parityInstrumented) "windowFrameMetrics" else "callbackOnly")
+                    put("warmupMilliseconds", 2000)
+                    put("workload", "whiteCircleVerticalTriangle")
+                    put("radiusLogicalPx", 18)
+                    put("amplitudeLogicalPx", 48)
+                    put("speedLogicalPxPerSecond", 120)
+                    put("screenAwakeRequested", true)
+                    put("measuredPaintCount", drawCount)
+                    put("pairedCallbackIntervals", JSONObject().apply {
+                        put("pairs", pairedCount)
+                        put("invalidPairs", pairedInvalid)
+                        put("wallHitches", pairedWallHitches)
+                        put("scheduledHitches", pairedScheduledHitches)
+                        put("hitchThresholdUs", 35715)
+                        put("worstWallUs", pairedWorstWallUs)
+                        put("worstScheduledUs", pairedWorstScheduledUs)
+                    })
+                }
                 put("configuredDrainMilliseconds", 1500)
                 put("wallElapsedMicros", elapsed / 1000)
                 put("buildIdentifiers", provenance)
@@ -259,7 +330,8 @@ class QaNativeGraphicsActivity : Activity() {
                     })
                     put("canvasDrawCount", drawCount)
                     put("softwareCanvasDrawCount", softwareDraws)
-                    put("nativeWindowFrameMetrics", windowEvidence)
+                    put("nativeWindowFrameMetrics",
+                        if (parity && !parityInstrumented) JSONObject.NULL else windowEvidence)
                 })
             }.toString(2)
             showReport(json)
@@ -338,7 +410,11 @@ class QaNativeGraphicsActivity : Activity() {
                 if (!canvas.isHardwareAccelerated) softwareDraws++
             }
             canvas.drawColor(Color.rgb(16, 34, 56))
-            if (mode == "animated") {
+            if (parity) {
+                val dp = resources.displayMetrics.density
+                canvas.drawCircle(width / 2f, height / 2f - 48 * dp + 96 * dp * position,
+                    18 * dp, paint)
+            } else if (mode == "animated") {
                 val dp = resources.displayMetrics.density
                 val travel = (width - 48 * dp).coerceAtLeast(0f)
                 canvas.drawCircle(24 * dp + travel * position, height / 2f, 18 * dp, paint)
